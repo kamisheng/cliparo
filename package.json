@@ -1,6 +1,6 @@
 {
   "name": "cliparo",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "Cliparo — 轻量、原生质感的 macOS 剪贴板历史管理器",
   "type": "module",
   "scripts": {

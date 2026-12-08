@@ -1,6 +1,4 @@
-//! 粘贴注入：把选中内容按原始格式写回剪贴板，再合成 Cmd+V 发给前台 App。
-//!
-//! 合成事件带唯一来源标记，输入钩子见到标记直接放行，避免自己吞自己。
+//! 粘贴注入：把内容按原始格式写回剪贴板，再合成 Cmd+V 发给前台 App。
 
 use clipboard_rs::common::RustImage;
 use clipboard_rs::{Clipboard, ClipboardContent, ClipboardContext, RustImageData};
@@ -13,16 +11,14 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, EventField
 #[cfg(target_os = "macos")]
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
-/// 合成事件的来源标记（"CLIP"）。输入钩子据此放行。
+/// 合成事件的来源标记 "CLIP"，输入钩子据此放行。
 pub const PASTE_MARKER: i64 = 0x434C_4950;
 
 #[cfg(target_os = "macos")]
 const KEY_V: u16 = 0x09;
 
-/// 按条目原始格式写回剪贴板并触发一次粘贴。
 pub fn paste_item(app: &AppHandle, item: &Item, payload: Option<&[u8]>) -> Result<(), String> {
-    // 先收起面板：图片解码 + 写剪贴板可能要几百毫秒，面板不能等到那之后才消失；
-    // 同时也把 key window 还给前台 App，合成按键才不会打到面板自己身上。
+    // 先收面板：解码和写剪贴板可能耗时，也要把 key window 还给前台 App。
     crate::panel::hide_panel(app);
 
     let ctx = ClipboardContext::new().map_err(|err| format!("剪贴板不可用: {err}"))?;
@@ -52,8 +48,7 @@ fn write_clipboard(
                         .filter(|line| !line.is_empty())
                         .collect()
                 });
-            // 只写仍然存在的文件：文件被移动/删除时 clipboard-rs 会整体失败（"no valid files"），
-            // 过滤掉失效项，至少把还能用的贴出去。
+            // 只写仍然存在的文件：含失效路径时 clipboard-rs 会整体失败。
             let existing: Vec<String> = files
                 .into_iter()
                 .filter(|path| std::path::Path::new(path).exists())

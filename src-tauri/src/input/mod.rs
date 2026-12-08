@@ -2,7 +2,7 @@
 //!
 //! 平台实现：
 //! - macOS：CGEventTap（`mac.rs`）
-//! - Windows：WH_KEYBOARD_LL（`win.rs`，M0 暂为占位）
+//! - Windows：WH_KEYBOARD_LL（`win.rs`）
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -10,7 +10,7 @@ mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::start;
 
-/// 面板被其他路径（点击/前端 Esc/点击粘贴）关闭时同步状态，避免松开 V 重复粘贴。
+/// 面板被点击、前端 Esc 或点击粘贴关闭时同步状态，避免松开 V 重复粘贴。
 #[cfg(target_os = "macos")]
 pub use mac::mark_panel_closed;
 

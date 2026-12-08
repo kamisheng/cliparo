@@ -8,36 +8,33 @@ mod storage;
 use std::sync::atomic::AtomicI64;
 
 use tauri::{
+    AppHandle, Manager,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Manager,
 };
 
-/// 全局共享状态：数据库 + 当前选中项（供原生层 confirm 时直接使用）。
+/// 全局共享状态。
 pub struct AppState {
     pub db: storage::Db,
     pub selected_id: AtomicI64,
 }
 
-/// M0 自检：确认前后端 IPC 通道已连通。
 #[tauri::command]
 fn ping() -> String {
-    format!("cliparo m0 {}", env!("CARGO_PKG_VERSION"))
+    format!("cliparo {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// 手动弹出面板（M0 用托盘菜单触发，验证面板本身不依赖热键也能工作）。
 #[tauri::command]
 fn show_panel(app: AppHandle) {
     panel::request_show(&app);
 }
 
-/// 前端把内容渲染好后调用：真正显示面板，避免打开时闪两下。
+/// 前端渲染完成后调用，避免打开时闪两次。
 #[tauri::command]
 fn reveal_panel(app: AppHandle) {
     panel::reveal(&app);
 }
 
-/// 关闭面板（前端 Esc 调用）。
 #[tauri::command]
 fn hide_panel(app: AppHandle) {
     panel::hide_panel(&app);
@@ -71,8 +68,8 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .map_err(|err| std::io::Error::other(format!("定位数据目录失败: {err}")))?;
-            let db = storage::Db::open(&data_dir.join("cliparo.db"))
-                .map_err(std::io::Error::other)?;
+            let db =
+                storage::Db::open(&data_dir.join("cliparo.db")).map_err(std::io::Error::other)?;
             app.manage(AppState {
                 db,
                 selected_id: AtomicI64::new(0),
@@ -120,7 +117,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    eprintln!("[cliparo] 托盘图标已创建（菜单栏右上角，带 Cliparo 文字）");
+    eprintln!("[cliparo] 托盘图标已创建");
 
     Ok(())
 }

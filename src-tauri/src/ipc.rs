@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tauri::{AppHandle, Manager, State};
 
-use crate::storage::Item;
 use crate::AppState;
+use crate::storage::Item;
 
 /// 正在读取/解码的文件数量。
 /// >0 时输入层会忽略「松手确认」，让面板常驻着把进度条走完，而不是一松手就收起。
@@ -77,13 +77,9 @@ pub fn set_selection(state: State<'_, AppState>, item_id: i64) {
 }
 
 /// 图片条目的缩略图/大图（data URL）。size 为目标边长，前端按需要传。
-/// async：解码/缩放图片较重，放后台线程，别卡主线程。
+/// async：解码/缩放图片较重，放后台线程执行。
 #[tauri::command]
-pub async fn get_item_image(
-    app: AppHandle,
-    item_id: i64,
-    size: Option<u32>,
-) -> Option<String> {
+pub async fn get_item_image(app: AppHandle, item_id: i64, size: Option<u32>) -> Option<String> {
     let state = app.state::<AppState>();
     state.db.image_data_url(item_id, size.unwrap_or(176))
 }
@@ -99,8 +95,8 @@ pub async fn get_file_icon(path: String, size: Option<u32>) -> Option<String> {
 /// 解码失败（如 HEIC/SVG）或文件过大时返回 None，前端回退到系统图标。
 #[tauri::command]
 pub async fn get_file_image(app: AppHandle, path: String, size: Option<u32>) -> Option<String> {
-    use clipboard_rs::common::RustImage;
     use clipboard_rs::RustImageData;
+    use clipboard_rs::common::RustImage;
 
     const MAX_BYTES: u64 = 64 * 1024 * 1024;
     let meta = std::fs::metadata(&path).ok()?;
@@ -113,7 +109,7 @@ pub async fn get_file_image(app: AppHandle, path: String, size: Option<u32>) -> 
 
     let result = (|| {
         let bytes = read_file_with_progress(&app, &path, total)?;
-        // 读取完成，进入解码/缩放阶段（这一步无法细分百分比）
+        // 读取完成，进入解码/缩放阶段；这一步无法细分百分比
         emit_file_progress(&app, &path, total, total, "decode");
 
         let image = RustImageData::from_bytes(&bytes).ok()?;
@@ -165,7 +161,7 @@ fn emit_file_progress(app: &AppHandle, path: &str, loaded: u64, total: u64, phas
     );
 }
 
-/// 必须 async：粘贴要「先收面板、等一下、再合成按键」，不能阻塞主线程。
+/// 粘贴要先收面板、等一下、再合成按键，不能阻塞主线程。
 #[tauri::command]
 pub async fn paste_item(
     app: AppHandle,
@@ -204,10 +200,10 @@ pub fn delete_item(state: State<'_, AppState>, item_id: i64) -> Result<(), Strin
 /// macOS：用 NSWorkspace 取文件类型图标，转 PNG 后缩放到目标尺寸。
 #[cfg(target_os = "macos")]
 fn file_icon_data_url(path: &str, size: u32) -> Option<String> {
-    use clipboard_rs::common::RustImage;
     use clipboard_rs::RustImageData;
-    use objc2::runtime::AnyObject;
+    use clipboard_rs::common::RustImage;
     use objc2::AnyThread;
+    use objc2::runtime::AnyObject;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSWorkspace,
     };
@@ -219,9 +215,8 @@ fn file_icon_data_url(path: &str, size: u32) -> Option<String> {
 
     let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff)?;
     let props = NSMutableDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::new();
-    let png = unsafe {
-        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)
-    }?;
+    let png =
+        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
 
     let target = size.clamp(32, 256);
     let raw = png.to_vec();

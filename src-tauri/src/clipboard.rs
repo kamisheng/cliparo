@@ -6,7 +6,7 @@ use clipboard_rs::common::RustImage;
 use clipboard_rs::{Clipboard, ClipboardContext};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::storage::{content_hash_item, make_preview, NewItem};
+use crate::storage::{NewItem, content_hash_item, make_preview};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
@@ -18,7 +18,7 @@ struct Captured {
     formats_json: &'static str,
 }
 
-/// 启动后台轮询线程（macOS 无剪贴板变更通知，只能轮询 changeCount）。
+/// 启动后台轮询线程：macOS 没有剪贴板变更通知，只能轮询 changeCount。
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut last_hash = String::new();
@@ -80,7 +80,7 @@ fn read_clipboard(ctx: &ClipboardContext) -> Option<Captured> {
 
     let plain = ctx.get_text().ok();
 
-    // 3) HTML（浏览器复制的富文本）
+    // 3) HTML
     if let Ok(html) = ctx.get_html() {
         if !html.trim().is_empty() {
             let text = plain
@@ -97,7 +97,7 @@ fn read_clipboard(ctx: &ClipboardContext) -> Option<Captured> {
         }
     }
 
-    // 4) RTF（Word / Pages 等）
+    // 4) RTF
     if let Ok(rtf) = ctx.get_rich_text() {
         if !rtf.trim().is_empty() {
             let text = plain
@@ -134,11 +134,12 @@ fn capture(app: &AppHandle, captured: Captured) {
     let settings = state.db.settings();
     let (source_app, source_bundle) = frontmost_app();
 
-    if is_excluded(&settings.excluded_apps, source_app.as_deref(), source_bundle.as_deref()) {
-        eprintln!(
-            "[cliparo] 跳过排除 App 的剪贴板内容: {:?}",
-            source_app
-        );
+    if is_excluded(
+        &settings.excluded_apps,
+        source_app.as_deref(),
+        source_bundle.as_deref(),
+    ) {
+        eprintln!("[cliparo] 跳过排除 App 的剪贴板内容: {:?}", source_app);
         return;
     }
 
@@ -188,7 +189,6 @@ fn is_excluded(excluded: &[String], app: Option<&str>, bundle: Option<&str>) -> 
     })
 }
 
-/// 去掉 HTML 标签，得到用于检索/预览的纯文本。
 fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
     let mut in_tag = false;
@@ -216,7 +216,7 @@ fn decode_entities(input: &str) -> String {
         .replace("&#39;", "'")
 }
 
-/// 粗略去掉 RTF 控制字，仅用于预览/检索（原始 RTF 仍完整保存并还原）。
+/// 粗略去掉 RTF 控制字，仅用于预览和检索。
 fn strip_rtf(rtf: &str) -> String {
     let mut out = String::with_capacity(rtf.len() / 2);
     let mut chars = rtf.chars().peekable();
@@ -234,7 +234,7 @@ fn strip_rtf(rtf: &str) -> String {
                     }
                 }
                 if word.is_empty() {
-                    // 转义字符（\{ \} \\ 等）：原样输出
+                    // 转义字符原样输出
                     if let Some(escaped) = chars.next() {
                         if !escaped.is_ascii_whitespace() {
                             out.push(escaped);
@@ -243,7 +243,6 @@ fn strip_rtf(rtf: &str) -> String {
                 } else if word == "par" || word == "line" {
                     out.push(' ');
                 }
-                // 跳过控制字的数字参数
                 while let Some(&next) = chars.peek() {
                     if next.is_ascii_digit() || next == '-' {
                         chars.next();

@@ -1,14 +1,14 @@
 //! macOS 全局键拦截：CGEventTap。
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
+use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
 use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions,
-    CGEventTapPlacement, CGEventType, CallbackResult, EventField,
+    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventType, CallbackResult, EventField,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -89,7 +89,7 @@ fn request_accessibility() -> bool {
 }
 
 /// 检查「输入监控」权限；未授权时触发系统授权弹窗（只弹一次）。
-/// 注意：没有这个权限时 CGEventTap 仍可能创建成功，但完全收不到键盘事件。
+/// 没有这个权限时 CGEventTap 仍可能创建成功，但收不到键盘事件。
 fn request_listen_access() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -113,7 +113,7 @@ fn install_tap(app: AppHandle) -> Result<(), &'static str> {
         CGEventTapLocation::HID,
         CGEventTapPlacement::HeadInsertEventTap,
         CGEventTapOptions::Default,
-        // 注意：TapDisabledByTimeout / TapDisabledByUserInput 不能放进这里，
+        // TapDisabledByTimeout / TapDisabledByUserInput 不能放进这里，
         // core-graphics 生成 event mask 时会对 0xFFFFFFFE 做 `1 <<` 导致溢出 panic；
         // 这两类事件本来就会无条件送达回调。
         vec![
@@ -153,7 +153,7 @@ fn handle_event(
     event: &CGEvent,
     tx: &Sender<InputEvent>,
 ) -> CallbackResult {
-    // 系统因回调超时/用户输入禁用了 tap → 立刻重启用（M4 再加 watchdog）
+    // 系统因回调超时/用户输入禁用了 tap → 立刻重新启用
     if matches!(
         event_type,
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
@@ -167,15 +167,14 @@ fn handle_event(
         return CallbackResult::Keep;
     }
 
-    // 自己合成的粘贴事件：放行，绝不吞（否则死循环）
+    // 自己合成的粘贴事件直接放行，避免死循环
     if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
         == crate::paste::PASTE_MARKER
     {
         return CallbackResult::Keep;
     }
 
-    let keycode =
-        event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
     let flags = event.get_flags();
     let cmd_down = flags.contains(CGEventFlags::CGEventFlagCommand);
     let shift_down = flags.contains(CGEventFlags::CGEventFlagShift);
@@ -183,16 +182,17 @@ fn handle_event(
     if std::env::var_os("CLIPARO_DEBUG_KEYS").is_some() {
         eprintln!(
             "[cliparo][debug] type={:?} keycode={} flags={:#x} cmd={} shift={}",
-            event_type, keycode, flags.bits(), cmd_down, shift_down
+            event_type,
+            keycode,
+            flags.bits(),
+            cmd_down,
+            shift_down
         );
     }
 
-    // 未触发时：只认 Cmd+Shift+V 的 keydown，其余一律放行（普通 Cmd+V 绝不受影响）
+    // 未触发时只认 Cmd+Shift+V 的 keydown，其余放行
     if !COMBO_ACTIVE.load(Ordering::Relaxed) {
-        if matches!(event_type, CGEventType::KeyDown)
-            && keycode == KEY_V
-            && cmd_down
-            && shift_down
+        if matches!(event_type, CGEventType::KeyDown) && keycode == KEY_V && cmd_down && shift_down
         {
             COMBO_ACTIVE.store(true, Ordering::Relaxed);
             V_DOWN.store(true, Ordering::Relaxed);
@@ -257,9 +257,7 @@ fn handle_event(
 
 /// 去掉事件上的 Command / Shift 修饰，让字符按正常大小写进入搜索框。
 fn strip_combo_modifiers(event: &CGEvent, flags: CGEventFlags) {
-    event.set_flags(
-        flags & !(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift),
-    );
+    event.set_flags(flags & !(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift));
 }
 
 /// 面板经其他路径关闭时调用，避免松 V 时重复确认粘贴。
@@ -295,7 +293,7 @@ fn worker_loop(app: AppHandle, rx: Receiver<InputEvent>, tx: Sender<InputEvent>)
             }
             InputEvent::ConfirmPaste => {
                 // 大文件缩略图还在读/解码时，先别收面板：让用户看着进度条走完，再自动粘贴。
-                // 注意要「记住这次松手」，等加载结束由等待线程补发一次 ConfirmPaste，
+                // 记住这次松手，等加载结束由等待线程补发一次 ConfirmPaste，
                 // 否则这次粘贴就永久丢了（面板留着但什么都不发生）。
                 if crate::ipc::file_load_in_progress() {
                     PENDING_CONFIRM.store(true, Ordering::Relaxed);
@@ -306,8 +304,8 @@ fn worker_loop(app: AppHandle, rx: Receiver<InputEvent>, tx: Sender<InputEvent>)
                         let wait_tx = tx.clone();
                         std::thread::spawn(move || {
                             // 轮询等待：加载全部结束（读+解码）后再把确认补回去。
-                            // 加超时兜底：万一前端计数异常（页面重载等），最多等 20s 就强行粘贴，
-                            // 绝不能让面板卡死。
+                            // 加超时兜底：前端计数异常时最多等 20s 就强行粘贴，
+                            // 避免面板卡死。
                             let started = std::time::Instant::now();
                             while crate::ipc::file_load_in_progress()
                                 && started.elapsed() < Duration::from_secs(20)

@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use clipboard_rs::common::RustImage;
 use clipboard_rs::RustImageData;
-use rusqlite::{params, Connection, OptionalExtension};
+use clipboard_rs::common::RustImage;
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-/// 单条历史记录（序列化给前端）。
+/// 单条历史记录。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
@@ -26,7 +26,7 @@ pub struct Item {
     pub pinned: bool,
 }
 
-/// 新记录（由剪贴板监听层填充）。
+/// 新记录。
 pub struct NewItem<'a> {
     pub kind: &'a str,
     pub text: Option<&'a str>,
@@ -37,7 +37,7 @@ pub struct NewItem<'a> {
     pub source_bundle: Option<&'a str>,
 }
 
-/// 采集设置（M2 先给默认值，后续接设置界面）。
+/// 采集设置。
 pub struct CaptureSettings {
     pub max_items: u32,
     pub expire_days: u32,
@@ -46,16 +46,15 @@ pub struct CaptureSettings {
 
 pub struct Db {
     conn: Mutex<Connection>,
-    /// 图片缩略图缓存：key = (条目 id, 目标边长)，value = data URL
+    /// 图片缩略图缓存，key 为 (条目 id, 目标边长)，value 为 data URL
     thumbs: Mutex<HashMap<(i64, u32), String>>,
 }
 
 impl Db {
-    /// 打开（必要时创建）数据库并执行 schema 迁移。
+    /// 打开或创建数据库并执行 schema 迁移。
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("创建数据目录失败: {err}"))?;
+            std::fs::create_dir_all(parent).map_err(|err| format!("创建数据目录失败: {err}"))?;
         }
 
         let conn = Connection::open(path).map_err(|err| format!("打开数据库失败: {err}"))?;
@@ -158,11 +157,8 @@ impl Db {
         Ok(items)
     }
 
-    /// 读取条目及其原始载荷（粘贴时还原格式用）。
-    pub fn get_with_payload(
-        &self,
-        id: i64,
-    ) -> rusqlite::Result<Option<(Item, Option<Vec<u8>>)>> {
+    /// 读取条目及其原始载荷。
+    pub fn get_with_payload(&self, id: i64) -> rusqlite::Result<Option<(Item, Option<Vec<u8>>)>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT id, kind, text, preview, source_app, source_bundle,
@@ -178,7 +174,6 @@ impl Db {
         .optional()
     }
 
-    /// 固定/取消固定。
     pub fn set_pinned(&self, id: i64, pinned: bool) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -194,9 +189,7 @@ impl Db {
         Ok(())
     }
 
-    /// 记录一次粘贴使用。
-    /// 同时把 created_at 刷新为当前时间，让这一条排到最前（固定项除外），
-    /// 其余条目相对顺序保持不变，实现「选完自动变成第一个」。
+    /// 记录一次粘贴使用，并把该条排到最前（固定项除外）。
     pub fn mark_used(&self, id: i64) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         let now = now_ms();
@@ -209,8 +202,7 @@ impl Db {
         Ok(())
     }
 
-    /// 读取图片条目的 data URL（按目标边长缩放，带内存缓存）。
-    /// 非图片条目或解码失败时返回 None。
+    /// 读取图片条目的 data URL，按目标边长缩放并缓存。
     pub fn image_data_url(&self, id: i64, size: u32) -> Option<String> {
         let key = (id, size.clamp(32, 1024));
         if let Some(cached) = self.thumbs.lock().unwrap().get(&key) {
@@ -240,7 +232,7 @@ impl Db {
         Some(url)
     }
 
-    /// 读取采集设置（未配置时用默认值）。
+    /// 读取采集设置，未配置时用默认值。
     pub fn settings(&self) -> CaptureSettings {
         let conn = self.conn.lock().unwrap();
         let max_items = read_setting(&conn, "max_items")
@@ -251,9 +243,7 @@ impl Db {
             .unwrap_or(90);
         let excluded_apps = read_setting(&conn, "excluded_apps")
             .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
-            .unwrap_or_else(|| {
-                vec!["1Password".to_string(), "Keychain Access".to_string()]
-            });
+            .unwrap_or_else(|| vec!["1Password".to_string(), "Keychain Access".to_string()]);
 
         CaptureSettings {
             max_items,
@@ -262,7 +252,7 @@ impl Db {
         }
     }
 
-    /// 按上限与过期天数清理（固定项不清理）。
+    /// 按上限与过期天数清理，固定项不清理。
     pub fn cleanup(&self, max_items: u32, expire_days: u32) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
 
@@ -392,10 +382,9 @@ pub fn make_preview(text: &str) -> String {
     flat.chars().take(160).collect()
 }
 
-/// 极简 base64 编码（只用于把缩略图 PNG 包成 data URL，避免额外依赖）。
+/// 极简 base64 编码，仅用于把缩略图 PNG 包成 data URL，避免额外依赖。
 pub(crate) fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -418,7 +407,7 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-/// 把用户输入转成安全的 FTS5 前缀查询：每个 token 用双引号包裹并加 `*`。
+/// 把用户输入转成 FTS5 前缀查询：每个 token 用双引号包裹并加 `*`。
 fn fts_query(query: &str) -> String {
     query
         .split_whitespace()

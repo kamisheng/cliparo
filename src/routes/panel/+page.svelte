@@ -16,37 +16,36 @@
     pinned: boolean;
   };
 
-  /** 文件缩略图加载进度（key 为文件路径） */
+  /** 文件缩略图加载进度 */
   type FileProgress = {
     loaded: number;
     total: number;
     phase: "read" | "decode" | "done";
   };
 
-  /** 网格列数：横 5 个 */
   const COLS = 5;
-  /** 只展示前 10 条（5 × 2） */
+  /** 面板最多显示 10 条 */
   const MAX_ITEMS = 10;
-  /** 悬停预览正方形边长（与 CSS 保持一致） */
+  /** 悬停预览正方形边长 */
   const PREVIEW = 200;
 
   let items = $state<Item[]>([]);
   let query = $state("");
   let selected = $state(0);
   let searchEl = $state<HTMLInputElement | undefined>();
-  /** 内容舞台（窗口铺满整屏后，舞台按鼠标位置摆放） */
+  /** 内容舞台 */
   let stageEl = $state<HTMLElement | undefined>();
-  /** 舞台在窗口内的逻辑偏移（由后端按鼠标位置算出） */
+  /** 舞台在窗口内的逻辑偏移 */
   let stageX = $state(0);
   let stageY = $state(0);
   let tileEls: (HTMLElement | undefined)[] = [];
-  /** 面板是否处于“已显示”状态（用于入场动效） */
+  /** 面板是否已显示 */
   let shown = $state(false);
   /** 首次拉取数据期间显示骨架屏 */
   let loading = $state(false);
-  /** 生成式噪声贴图（骨架屏底纹，data URL） */
+  /** 生成式噪声贴图 */
   let noiseTex = $state("");
-  /** 缩略图取不到的条目（避免骨架屏一直闪） */
+  /** 缩略图取不到的条目 */
   let thumbMiss = $state<Record<number, boolean>>({});
   /** 悬停大图取不到 */
   let previewFailed = $state(false);
@@ -55,17 +54,17 @@
   let cardStyle = $state("");
   let cardEdge = $state<"top" | "bottom">("top");
   let thumbs = $state<Record<number, string>>({});
-  /** 文件图标（data URL），key 为文件路径，跨次打开复用 */
+  /** 文件图标，key 为文件路径 */
   let fileIcons = $state<Record<string, string>>({});
-  /** 图片文件的内容缩略图（data URL），key 为文件路径 */
+  /** 图片文件的内容缩略图，key 为文件路径 */
   let fileImages = $state<Record<string, string>>({});
   /** 图片文件加载进度，key 为文件路径 */
   let fileProgress = $state<Record<string, FileProgress>>({});
-  /** 正在加载中的图片文件缩略图：path -> Promise（同一路径并发时复用，避免重复读同一个大文件） */
+  /** 正在加载中的图片文件缩略图：path -> Promise */
   const fileImageLoads = new Map<string, Promise<string | null>>();
-  /** 排队 / 进行中的缩略图数量，实时上报后端，决定「松手后要不要留住面板把进度条走完」 */
+  /** 排队 / 进行中的缩略图数量 */
   let pendingFileLoads = $state(0);
-  /** 后端已收到松手、但缩略图还没加载完：显示居中加载遮罩，加载完自动粘贴 */
+  /** 后端已收到松手但缩略图还没加载完 */
   let awaitingPaste = $state(false);
   let bigImage = $state<string | null>(null);
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -76,10 +75,9 @@
   const activeProgress = $derived(
     Object.values(fileProgress).filter((progress) => progress.phase !== "done"),
   );
-  /** 只有「松手后等大文件加载完再粘贴」时才锁面板、显示居中进度条；
-      平时打开面板加载缩略图不打扰用户。 */
+  /** 只有「松手后等大文件加载完再粘贴」时才锁面板、显示居中进度条 */
   const overlayOn = $derived(awaitingPaste);
-  /** 遮罩里的总进度：读阶段按字节累加，解码阶段视为读完 */
+  /** 遮罩里的总进度 */
   const overlayProgress = $derived.by(() => {
     let loaded = 0;
     let total = 0;
@@ -112,17 +110,14 @@
   const nextFrame = () =>
     new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-  /** 等一帧绘制（rAF 若被隐藏窗口节流，则用定时器兜底，避免卡住）。 */
+  /** 等一帧绘制；rAF 被隐藏窗口节流时用定时器兜底，避免卡住。 */
   const nextPaint = (timeout = 50) =>
     Promise.race([
       nextFrame(),
       new Promise<void>((resolve) => setTimeout(resolve, timeout)),
     ]);
 
-  /**
-   * 骨架屏底纹「静默光尘」：固定种子的双八度值噪声，生成一张可复用的半透明贴图。
-   * 纯算法生成，同种子每次打开都一样；由 CSS 做呼吸 + 扫光，把等待变成有生命的过程。
-   */
+  /** 生成骨架屏用的噪声贴图。 */
   function hash2(x: number, y: number, seed: number) {
     let h = x * 374761393 + y * 668265263 + seed * 2147483647;
     h = (h ^ (h >>> 13)) * 1274126177;
@@ -199,7 +194,7 @@
     }
   }
 
-  /** 图片条目按需拉取缩略图（data URL），并发请求，避免一张张排队等。 */
+  /** 图片条目按需拉取缩略图，并发请求，避免一张张排队等。 */
   async function loadThumbs(list: Item[]) {
     await Promise.all(
       list.map(async (item) => {
@@ -549,7 +544,7 @@
     bigImage = null;
   }
 
-  /** 离开方块/大块后延迟收起，留出鼠标从方块移进大块的时间（不然中途会闪一下消失）。 */
+  /** 离开方块/大块后延迟收起，留出鼠标移进大块的时间，避免中途闪一下消失。 */
   function scheduleLeave() {
     cancelLeave();
     leaveTimer = setTimeout(() => {
@@ -584,10 +579,9 @@
     // 与后端同步清零：上一轮可能在页面刷新/中断时留下了未归零的计数
     pendingFileLoads = 0;
     reportPendingLoads();
-    // 注意：不要清空 fileProgress。
-    // 缩略图可能在面板还没打开时就开始加载了（剪贴板入库触发），
+    // 不能清空 fileProgress：缩略图可能在面板还没打开时就开始加载了（剪贴板入库触发），
     // 清空会让「读阶段」的进度条消失，而 decode 阶段长时间不再发事件，
-    // 于是整个解码期间进度条都是空的（看起来像没用）。
+    // 于是整个解码期间进度条都是空的。
 
     await tick();
     await nextPaint();
@@ -903,7 +897,7 @@
     --tile: rgba(26, 27, 33, 0.97);
     --tile-hover: rgba(41, 42, 50, 0.98);
     box-sizing: border-box;
-    /* 窗口铺满整屏：透明背景仍然接收所有点击，挡住后面的 App（全屏模态） */
+    /* 窗口铺满整屏：透明背景仍然接收所有点击，挡住后面的 App */
     position: fixed;
     inset: 0;
     width: 100vw;
@@ -952,7 +946,7 @@
     top: var(--stage-y, 0px);
     width: 592px;
     height: 642px;
-    /* 高过预览层（z-index 40），锁面板时任何内容都不能压在进度条上 */
+    /* 高过预览层，锁面板时任何内容都不能压在进度条上 */
     z-index: 60;
     display: flex;
     align-items: center;
@@ -1190,7 +1184,7 @@
       transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.1);
   }
 
-  /* 入场：方块依次浮起（backwards 让结束后恢复基础态，悬停位移才生效） */
+  /* 入场：方块依次浮起；backwards 让结束后恢复基础态，悬停位移才生效 */
   .panel.shown .tile {
     animation: rise 420ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
     animation-delay: calc(var(--d, 0) * 16ms + 40ms);
@@ -1223,7 +1217,7 @@
       0 12px 28px rgba(10, 40, 90, 0.45);
   }
 
-  /* 骨架屏：算法噪声底纹 + 呼吸 + 扫光，把等待变成有生命的过程 */
+  /* 骨架屏：噪声底纹 + 呼吸 + 扫光 */
   .tile.skeleton {
     background: var(--tile);
     pointer-events: none;
@@ -1421,8 +1415,7 @@
     transition: width 0.12s linear;
   }
 
-  /* decode 阶段没有细粒度进度：整条底色常亮 + 一道流光反复扫过。
-     旧实现是把 38% 宽的填充整块平移出轨道，采样时经常正好不可见，看起来像「没有进度条」。 */
+  /* decode 阶段没有细粒度进度：整条底色常亮 + 一道流光反复扫过 */
   .file-progress.indeterminate .fp-fill {
     width: 100%;
     background-color: rgba(76, 141, 255, 0.55);

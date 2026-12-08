@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, Size, Webvi
 
 #[cfg(target_os = "macos")]
 use tauri_nspanel::{
-    tauri_panel, CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask,
+    CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask, tauri_panel,
 };
 
 #[cfg(target_os = "macos")]
@@ -35,12 +35,12 @@ const CONTENT_TOP: f64 = 128.0;
 const CONTENT_W: f64 = 560.0;
 const CONTENT_H: f64 = 302.0;
 
-/// 面板是否已经真正显示（前端若迟迟没响应，用兜底逻辑直接显示）
+/// 面板是否已经真正显示；前端迟迟没响应时用兜底逻辑直接显示。
 static REVEALED: AtomicBool = AtomicBool::new(false);
-/// 是否还有一次「等待前端渲染后显示」的请求未完成（关闭时置 false）
+/// 是否还有一次「等待前端渲染后显示」的请求未完成；关闭时置 false。
 static PENDING: AtomicBool = AtomicBool::new(false);
 
-/// 创建隐藏面板。macOS 用 NSPanel（非激活），Windows 先用普通无边框窗口占位。
+/// 创建隐藏面板。macOS 用非激活的 NSPanel，Windows 先用普通无边框窗口占位。
 pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -84,7 +84,7 @@ pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        // TODO(M0-win): 加 WS_EX_NOACTIVATE，当前仅保证能编译
+        // TODO: 加 WS_EX_NOACTIVATE
         tauri::WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel".into()))
             .title("Cliparo")
             .inner_size(PANEL_WIDTH as f64, PANEL_HEIGHT as f64)
@@ -147,7 +147,7 @@ pub fn request_show(app: &AppHandle) {
         );
     });
 
-    // 兜底：前端 400ms 内没完成渲染（页面异常），直接显示，保证热键不失效
+    // 兜底：前端 400ms 内没完成渲染时直接显示，保证热键不失效
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
@@ -158,7 +158,7 @@ pub fn request_show(app: &AppHandle) {
 }
 
 /// 前端内容渲染完成后调用：真正显示面板并取得 key window。
-/// 若期间面板已被关闭（快速点按→松手），这里直接忽略，避免“关了又被弹出来”。
+/// 若期间面板已被关闭，这里直接忽略，避免“关了又被弹出来”。
 pub fn reveal(app: &AppHandle) {
     if !PENDING.load(Ordering::SeqCst) {
         return;
@@ -180,10 +180,7 @@ fn reveal_now(app: &AppHandle) {
             match handle.get_webview_panel(PANEL_LABEL) {
                 Ok(panel) => {
                     panel.show_and_make_key();
-                    eprintln!(
-                        "[cliparo] 面板已 show：is_visible={}",
-                        panel.is_visible()
-                    );
+                    eprintln!("[cliparo] 面板已 show：is_visible={}", panel.is_visible());
                 }
                 Err(err) => eprintln!("[cliparo] 取不到面板: {err:?}"),
             }
@@ -226,7 +223,7 @@ pub fn hide_panel(app: &AppHandle) {
 fn compute_frame(app: &AppHandle) -> Option<PanelFrame> {
     let cursor = app.cursor_position().ok()?;
 
-    // monitor_from_point 在 macOS 上偶尔返回 None（坐标系不一致），改用显示器列表自己判断
+    // monitor_from_point 在 macOS 上偶尔返回 None，改用显示器列表自己判断
     let (left, top, width, height, scale) = screen_bounds_at(app, cursor.x, cursor.y)?;
 
     // 舞台尺寸是逻辑像素，坐标是物理像素，统一换算到物理像素再比较
@@ -249,7 +246,7 @@ fn compute_frame(app: &AppHandle) -> Option<PanelFrame> {
     cx = clamp(cx, left, (left + width - content_w).max(left));
     cy = clamp(cy, top, (top + height - content_h).max(top));
 
-    // 2) 由内容位置反推舞台左上角（扣掉舞台内的透明留白），并夹回屏幕内
+    // 2) 由内容位置反推舞台左上角，扣掉舞台内的透明留白，并夹回屏幕内
     let mut sx = cx - CONTENT_LEFT * scale;
     let mut sy = cy - CONTENT_TOP * scale;
     sx = clamp(sx, left, (left + width - stage_w).max(left));
@@ -289,11 +286,7 @@ fn clamp(value: f64, min: f64, max: f64) -> f64 {
 }
 
 /// 返回包含 (x, y) 的显示器边界（物理像素）与缩放比。
-fn screen_bounds_at(
-    app: &AppHandle,
-    x: f64,
-    y: f64,
-) -> Option<(f64, f64, f64, f64, f64)> {
+fn screen_bounds_at(app: &AppHandle, x: f64, y: f64) -> Option<(f64, f64, f64, f64, f64)> {
     let monitors = app.available_monitors().unwrap_or_default();
     let primary = app.primary_monitor().ok().flatten();
 

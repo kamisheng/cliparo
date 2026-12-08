@@ -1,13 +1,6 @@
 #!/bin/bash
-# cargo run 的 runner：先把二进制用固定的开发证书签名，再启动它。
-#
-# 为什么需要：cargo 链接出来的二进制默认是 ad-hoc 签名，每次重新编译签名都会变，
-# macOS 的「辅助功能 / 输入监控」授权是按签名绑定的，于是每编译一次权限就失效，
-# 结果就是 Cmd+Shift+V 拦截不到事件、面板弹不出来。
-#
-# 固定证书（Cliparo Dev）签名后，指定的代码要求是
-#   identifier cliparo and certificate root = H"…"
-# 跟代码内容无关，重编译不会掉权限。
+# cargo run 的 runner：用固定的开发证书签名二进制后再启动。
+# macOS 的辅助功能 / 输入监控授权与签名绑定，固定证书可以避免每次重编译后重新授权。
 set -euo pipefail
 
 BIN="$1"
