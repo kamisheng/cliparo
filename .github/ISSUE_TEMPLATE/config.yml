@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题
+    url: https://github.com/kamisheng/cliparo/security/advisories/new
+    about: 请勿公开报告安全漏洞，使用私密漏洞报告。
+  - name: 讨论与提问
+    url: https://github.com/kamisheng/cliparo/discussions
+    about: 使用问题、想法交流请前往 Discussions。

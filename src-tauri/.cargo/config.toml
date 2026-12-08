@@ -1,0 +1,5 @@
+# dev 构建专用：让 cargo run 先签名再启动二进制。
+# 配合 scripts/dev-run.sh 使用，保证每次重编译后签名身份不变，
+# macOS 的辅助功能 / 输入监控授权不会失效。
+[target.'cfg(target_os = "macos")']
+runner = "scripts/dev-run.sh"

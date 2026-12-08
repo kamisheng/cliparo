@@ -1,0 +1,57 @@
+name: Bug Report
+description: 报告可复现的问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。安全问题请**不要**在这里提交，请按 SECURITY.md 私下报告。
+
+  - type: input
+    id: version
+    attributes:
+      label: Cliparo 版本
+      placeholder: 例如 0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: 系统版本
+      placeholder: 例如 macOS 14.6 (Apple Silicon)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 复制一段文本
+        2. 按 Cmd+Shift+V
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: permissions
+    attributes:
+      label: 权限检查
+      options:
+        - label: 已在「系统设置 → 隐私与安全性」中授予辅助功能与输入监控权限
+        - label: 普通 Cmd+V 粘贴正常

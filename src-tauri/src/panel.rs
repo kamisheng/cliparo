@@ -1,0 +1,321 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, Size, WebviewUrl};
+
+#[cfg(target_os = "macos")]
+use tauri_nspanel::{
+    tauri_panel, CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask,
+};
+
+#[cfg(target_os = "macos")]
+tauri_panel! {
+    panel!(CliparoPanel {
+        config: {
+            can_become_key_window: true,
+            is_floating_panel: true
+        }
+    })
+}
+
+pub const PANEL_LABEL: &str = "panel";
+// 内容舞台的逻辑尺寸：正好容纳 5×2 个 104px 方块（5*104 + 4*10 = 560）加左右内边距；
+// 上下各留出空间，给「贴边展开」的 200px 正方形预览用。
+// 窗口本身会铺满整个显示器，这块舞台再按鼠标位置摆放在窗口内。
+pub const PANEL_WIDTH: u32 = 592;
+pub const PANEL_HEIGHT: u32 = 642;
+
+/// 面板相对光标的偏移量（物理像素）
+const CURSOR_OFFSET: f64 = 12.0;
+
+/// 窗口内「标题 + 搜索框 + 十块」这组可见内容的左上角（逻辑像素，与 CSS 保持一致）
+const CONTENT_LEFT: f64 = 16.0;
+const CONTENT_TOP: f64 = 128.0;
+/// 这组可见内容的尺寸：宽 560（5×104 + 4×10），高 302（24 + 12 + 36 + 12 + 218）
+const CONTENT_W: f64 = 560.0;
+const CONTENT_H: f64 = 302.0;
+
+/// 面板是否已经真正显示（前端若迟迟没响应，用兜底逻辑直接显示）
+static REVEALED: AtomicBool = AtomicBool::new(false);
+/// 是否还有一次「等待前端渲染后显示」的请求未完成（关闭时置 false）
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+/// 创建隐藏面板。macOS 用 NSPanel（非激活），Windows 先用普通无边框窗口占位。
+pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        PanelBuilder::<_, CliparoPanel>::new(app, PANEL_LABEL)
+            .url(WebviewUrl::App("panel".into()))
+            .title("Cliparo")
+            .size(Size::Physical(tauri::PhysicalSize::new(
+                PANEL_WIDTH,
+                PANEL_HEIGHT,
+            )))
+            .resizable(false)
+            .transparent(true)
+            // 窗口整体透明：不铺玻璃底板，只让十块和预览浮在桌面上
+            .has_shadow(false)
+            // 层级压过普通窗口 / Dock / 菜单栏，保证打开期间一直在最上层；
+            // 但仍低于系统输入法候选窗（PopUpMenu 级），否则中文输入候选会被盖住
+            .level(PanelLevel::Status)
+            .collection_behavior(CollectionBehavior::new().can_join_all_spaces())
+            .style_mask(StyleMask::empty().nonactivating_panel())
+            .becomes_key_only_if_needed(true)
+            .hides_on_deactivate(false)
+            .with_window(|window| {
+                window
+                    .transparent(true)
+                    .decorations(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .visible(false)
+                    .on_page_load(|_window, payload| {
+                        eprintln!(
+                            "[cliparo] 面板页面加载 {:?} {}",
+                            payload.event(),
+                            payload.url()
+                        );
+                    })
+            })
+            .build()?;
+
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // TODO(M0-win): 加 WS_EX_NOACTIVATE，当前仅保证能编译
+        tauri::WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel".into()))
+            .title("Cliparo")
+            .inner_size(PANEL_WIDTH as f64, PANEL_HEIGHT as f64)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .build()?;
+        Ok(())
+    }
+}
+
+/// 面板窗口的物理边界 + 内容舞台在窗口内的逻辑偏移。
+struct PanelFrame {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    stage_x: f64,
+    stage_y: f64,
+}
+
+/// 请求显示面板：先把（仍隐藏的）窗口铺满光标所在显示器，再通知前端刷新内容。
+/// 窗口铺满整屏后，打开期间所有点击都会落在面板窗口上，后面的 App 收不到，
+/// 从而实现「不取消就无法操作其他内容」的全屏模态。
+/// 前端渲染完成并调用 `reveal` 后才真正显示窗口，避免“先亮出旧内容再刷新”的两次闪烁。
+pub fn request_show(app: &AppHandle) {
+    PENDING.store(true, Ordering::SeqCst);
+    REVEALED.store(false, Ordering::SeqCst);
+
+    // 读鼠标/显示器、改窗口尺寸都必须走主线程（NSScreen/NSWindow 不能跨线程）
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // 期间被关闭（Esc/松手）就不要再铺屏和通知前端
+        if !PENDING.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let frame = compute_frame(&handle);
+        let (stage_x, stage_y) = frame
+            .as_ref()
+            .map(|frame| (frame.stage_x, frame.stage_y))
+            .unwrap_or((0.0, 0.0));
+
+        if let Some(frame) = frame {
+            if let Err(err) = apply_frame(&handle, &frame) {
+                eprintln!("[cliparo] 面板铺满屏幕失败: {err}");
+            }
+        }
+
+        let _ = handle.emit(
+            "clip://show-panel",
+            serde_json::json!({
+                "trigger": "hotkey",
+                "stageX": stage_x,
+                "stageY": stage_y,
+            }),
+        );
+    });
+
+    // 兜底：前端 400ms 内没完成渲染（页面异常），直接显示，保证热键不失效
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        if PENDING.load(Ordering::SeqCst) && !REVEALED.swap(true, Ordering::SeqCst) {
+            reveal_now(&handle);
+        }
+    });
+}
+
+/// 前端内容渲染完成后调用：真正显示面板并取得 key window。
+/// 若期间面板已被关闭（快速点按→松手），这里直接忽略，避免“关了又被弹出来”。
+pub fn reveal(app: &AppHandle) {
+    if !PENDING.load(Ordering::SeqCst) {
+        return;
+    }
+    REVEALED.store(true, Ordering::SeqCst);
+    reveal_now(app);
+}
+
+fn reveal_now(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // 在主线程再确认一次：若关闭请求已经排在前面，就不要再显示
+        if !PENDING.load(Ordering::SeqCst) {
+            return;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            match handle.get_webview_panel(PANEL_LABEL) {
+                Ok(panel) => {
+                    panel.show_and_make_key();
+                    eprintln!(
+                        "[cliparo] 面板已 show：is_visible={}",
+                        panel.is_visible()
+                    );
+                }
+                Err(err) => eprintln!("[cliparo] 取不到面板: {err:?}"),
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(window) = handle.get_webview_window(PANEL_LABEL) {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+    });
+}
+
+pub fn hide_panel(app: &AppHandle) {
+    crate::input::mark_panel_closed();
+    // 取消尚未完成的“渲染后显示”请求，避免关闭后被迟到的 reveal 又弹出来
+    PENDING.store(false, Ordering::SeqCst);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(panel) = handle.get_webview_panel(PANEL_LABEL) {
+                panel.hide();
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            if let Some(window) = handle.get_webview_window(PANEL_LABEL) {
+                let _ = window.hide();
+            }
+        }
+    });
+}
+
+/// 计算「窗口铺满显示器」的物理边界，以及内容舞台在窗口内的逻辑偏移。
+/// 舞台（592×642）仍按鼠标位置摆放，窗口则铺满整屏用于拦截其他 App 的点击。
+fn compute_frame(app: &AppHandle) -> Option<PanelFrame> {
+    let cursor = app.cursor_position().ok()?;
+
+    // monitor_from_point 在 macOS 上偶尔返回 None（坐标系不一致），改用显示器列表自己判断
+    let (left, top, width, height, scale) = screen_bounds_at(app, cursor.x, cursor.y)?;
+
+    // 舞台尺寸是逻辑像素，坐标是物理像素，统一换算到物理像素再比较
+    let stage_w = PANEL_WIDTH as f64 * scale;
+    let stage_h = PANEL_HEIGHT as f64 * scale;
+    let content_w = CONTENT_W * scale;
+    let content_h = CONTENT_H * scale;
+    let offset = CURSOR_OFFSET * scale;
+
+    // 1) 可见内容先贴到鼠标右下角；右/下放不下就翻到鼠标左上侧
+    let mut cx = cursor.x + offset;
+    let mut cy = cursor.y + offset;
+    if cx + content_w > left + width {
+        cx = cursor.x - content_w - offset;
+    }
+    if cy + content_h > top + height {
+        cy = cursor.y - content_h - offset;
+    }
+    // 内容本身夹回屏幕内
+    cx = clamp(cx, left, (left + width - content_w).max(left));
+    cy = clamp(cy, top, (top + height - content_h).max(top));
+
+    // 2) 由内容位置反推舞台左上角（扣掉舞台内的透明留白），并夹回屏幕内
+    let mut sx = cx - CONTENT_LEFT * scale;
+    let mut sy = cy - CONTENT_TOP * scale;
+    sx = clamp(sx, left, (left + width - stage_w).max(left));
+    sy = clamp(sy, top, (top + height - stage_h).max(top));
+
+    Some(PanelFrame {
+        x: left,
+        y: top,
+        w: width,
+        h: height,
+        // 舞台偏移换算回逻辑像素，前端直接用 CSS left/top
+        stage_x: (sx - left) / scale,
+        stage_y: (sy - top) / scale,
+    })
+}
+
+/// 把窗口铺满显示器（物理像素）。
+fn apply_frame(app: &AppHandle, frame: &PanelFrame) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(PANEL_LABEL) else {
+        return Ok(());
+    };
+
+    window.set_size(Size::Physical(tauri::PhysicalSize::new(
+        frame.w.round() as u32,
+        frame.h.round() as u32,
+    )))?;
+    window.set_position(Position::Physical(PhysicalPosition::new(
+        frame.x.round() as i32,
+        frame.y.round() as i32,
+    )))?;
+
+    Ok(())
+}
+
+fn clamp(value: f64, min: f64, max: f64) -> f64 {
+    value.max(min).min(max)
+}
+
+/// 返回包含 (x, y) 的显示器边界（物理像素）与缩放比。
+fn screen_bounds_at(
+    app: &AppHandle,
+    x: f64,
+    y: f64,
+) -> Option<(f64, f64, f64, f64, f64)> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+
+    let pick = monitors
+        .iter()
+        .find(|m| {
+            let p = m.position();
+            let s = m.size();
+            let (mx, my) = (p.x as f64, p.y as f64);
+            let (mw, mh) = (s.width as f64, s.height as f64);
+            x >= mx && x < mx + mw && y >= my && y < my + mh
+        })
+        .or(primary.as_ref())
+        .or_else(|| monitors.first())?;
+
+    let p = pick.position();
+    let s = pick.size();
+    Some((
+        p.x as f64,
+        p.y as f64,
+        s.width as f64,
+        s.height as f64,
+        pick.scale_factor(),
+    ))
+}
