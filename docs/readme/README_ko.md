@@ -4,14 +4,14 @@
 
 # Cliparo
 
-**⌘⇧V 를 누르고, 고르고, 놓고, 붙여넣기.**
+**⌘⇧V (Windows 는 Ctrl⇧V) 를 누르고, 고르고, 놓고, 붙여넣기.**
 
-가볍고 네이티브한 느낌의 macOS 클립보드 히스토리 매니저.<br>
-Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 Mac 밖으로 나가지 않습니다.
+가볍고 네이티브한 느낌의 macOS · Windows 클립보드 히스토리 매니저.<br>
+Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 내 기기 밖으로 나가지 않습니다.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](../../LICENSE)
 [![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-7fe3b8?style=flat-square&logo=apple&logoColor=black)](#시작하기)
-[![Windows: in progress](https://img.shields.io/badge/Windows-in%20progress-f4c430?style=flat-square)](#알려진-제한)
+[![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-24c8db?style=flat-square&logo=windows&logoColor=black)](#시작하기)
 
 <sub>[English](../../README.md) · [简体中文](README_zh.md) · [繁體中文](README_zh-TW.md) · [日本語](README_ja.md) · **한국어** · [Español](README_es.md)</sub>
 
@@ -32,19 +32,19 @@ Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 Mac 밖으로 �
 그 직전 항목일 때가 많습니다. Cliparo 는 그 히스토리를 한 키 입력만으로
 가져옵니다.
 
-`⌘⇧V` 를 누르고 있으면 커서 옆에 패널이 열립니다. **현재 앱의 포커스는
-뺏기지 않습니다.** 방향키, 숫자키, 또는 즉시 검색으로 항목을 고른 뒤 키를
-놓으면, 원래 형식 그대로 지금 있던 자리에 붙여넣어집니다.
+`⌘⇧V` (Windows 는 `Ctrl⇧V`) 를 누르고 있으면 커서 옆에 패널이 열립니다.
+**현재 앱의 포커스는 뺏기지 않습니다.** 방향키, 숫자키, 또는 즉시 검색으로
+항목을 고른 뒤 키를 놓으면, 원래 형식 그대로 지금 있던 자리에 붙여넣어집니다.
 
-가로채는 것은 이 단축키 하나뿐입니다. 평범한 `⌘V` 는 지연이 전혀 없고,
-비밀번호 입력창은 그대로 동작하며, 어떤 내용도 업로드되지 않습니다.
+가로채는 것은 이 단축키 하나뿐입니다. 평범한 `⌘V` / `Ctrl V` 는 지연이 전혀
+없고, 비밀번호 입력창은 그대로 동작하며, 어떤 내용도 업로드되지 않습니다.
 
 ## 동작 방식
 
 <img src="../assets/readme/flow.png" alt="네 단계: ⌘⇧V 를 누르면 패널이 열리고, 방향키·숫자·검색으로 고른 뒤, ⌘ 를 놓으면 붙여넣기. 이 단축키만 가로채므로 일반 ⌘V 에는 영향이 없습니다." width="1000" />
 
-1. **`⌘⇧V` 를 누릅니다.** 전역 이벤트 탭이 조합 키를 감지해 삼키고, 커서
-   근처에 패널을 엽니다. 전면 앱은 포커스를 그대로 유지합니다.
+1. **`⌘⇧V` (Windows 는 `Ctrl⇧V`) 를 누릅니다.** 전역 훅이 조합 키를 감지해
+   삼키고, 커서 근처에 패널을 엽니다. 전면 앱은 포커스를 그대로 유지합니다.
 2. **고릅니다.** 방향키로 그리드를 이동하고, `1–9` 로 슬롯으로 바로 이동하며,
    글자를 입력하면 SQLite FTS5 전문 검색으로 히스토리가 좁혀집니다.
 3. **놓습니다.** Cliparo 는 텍스트, HTML, RTF, 이미지, 파일의 원래 형식을
@@ -56,8 +56,8 @@ Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 Mac 밖으로 �
 
 - **누르고 골라 놓고 붙여넣기** —— 패널은 **비활성화 창** 이므로 현재 앱이
   계속 포커스를 가집니다. 항목 클릭으로 바로 붙여넣기도 가능합니다.
-- **간섭 없음** —— `⌘⇧V` 만 가로채며, 일반 `⌘V` 와 비밀번호 입력에는 영향이
-  없습니다.
+- **간섭 없음** —— `⌘⇧V` / `Ctrl⇧V` 만 가로채며, 일반 `⌘V` / `Ctrl V` 와
+  비밀번호 입력에는 영향이 없습니다.
 - **다중 형식 히스토리** —— 텍스트, HTML, RTF, 이미지, 파일을 원래 형식
   그대로 저장하고 복원합니다.
 - **로컬 전문 검색** —— SQLite FTS5 증분 검색, 입력하는 즉시 필터링됩니다.
@@ -69,24 +69,26 @@ Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 Mac 밖으로 �
 
 ## 시작하기
 
-**요구 사항:** macOS 14 이상, Apple Silicon.
+**요구 사항:** macOS 14 이상 (Apple Silicon) 또는 Windows 11 (x64).
+Windows 의 전역 키 훅은 아직 구현 중입니다. [알려진 제한](#알려진-제한) 참고.
 
-**설치:** [Releases](https://github.com/kamisheng/cliparo/releases) 에서 최신
-`.dmg` 를 받아 Cliparo 를 「응용 프로그램」 으로 옮기세요. 아직 Apple 공인을
+**설치 (macOS):** [Releases](https://github.com/kamisheng/cliparo/releases) 에서
+최신 `.dmg` 를 받아 Cliparo 를 「응용 프로그램」 으로 옮기세요. 아직 Apple 공인을
 받지 않아 처음 실행할 때 「시스템 설정 → 개인정보 보호 및 보안」 에서
 「계속 열기」 를 눌러야 할 수 있습니다.
 
-**첫 실행:** 안내에 따라 **접근성** 과 **입력 모니터링** 권한을 허용하세요
-(모두 「시스템 설정 → 개인정보 보호 및 보안」 안쪽). 이 권한이 없으면 Cliparo
-는 `⌘⇧V` 를 감지할 수 없지만, 일반 복사·붙여넣기에는 아무 영향이 없습니다.
+**첫 실행 (macOS):** 안내에 따라 **접근성** 과 **입력 모니터링** 권한을
+허용하세요(모두 「시스템 설정 → 개인정보 보호 및 보안」 안쪽). 이 권한이 없으면
+Cliparo 는 `⌘⇧V` 를 감지할 수 없지만, 일반 복사·붙여넣기에는 아무 영향이
+없습니다.
 
-**소스에서 빌드:** [Node.js](https://nodejs.org/) 20 이상, Rust stable,
-Xcode Command Line Tools 가 필요합니다.
+**소스에서 빌드:** [Node.js](https://nodejs.org/) 20 이상과 Rust stable 이
+필요하며, macOS 에서는 Xcode Command Line Tools 도 필요합니다.
 
 ```bash
 npm install
 npm run tauri dev      # 개발 모드, 핫 리로드
-npm run tauri build    # .app / .dmg 패키징
+npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
 
 서명 관련 내용은 [시작하기 가이드](../../docs/getting-started.md) 를 참고하세요.
@@ -94,7 +96,8 @@ npm run tauri build    # .app / .dmg 패키징
 ## 프라이버시 설계
 
 - 모든 데이터는 로컬에만 저장됩니다:
-  `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - macOS: `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - Windows: `%APPDATA%\com.kamisheng.cliparo\cliparo.db`
 - 현재는 **암호화되지 않은 SQLite** 입니다. 히스토리를 완전히 지우려면
   Cliparo 를 종료한 뒤 해당 파일을 삭제하세요.
 - 네트워크 요청, 텔레메트리, 크래시 리포팅이 없습니다.
@@ -120,8 +123,9 @@ npm run tauri build    # .app / .dmg 패키징
 
 ## 알려진 제한
 
-- Windows 전역 키 훅(`WH_KEYBOARD_LL`) 은 아직 구현되지 않아 현재 macOS 만
-  사용할 수 있습니다.
+- Windows 지원은 개발 중입니다. 클립보드 감시, 저장소, 패널 창은 이미
+  컴파일·실행되지만, 전역 키 훅(`WH_KEYBOARD_LL`) 과 `SendInput` 붙여넣기
+  주입이 아직 없어 `Ctrl⇧V` 는 동작하지 않습니다.
 - Linux / Wayland 는 지원하지 않습니다. Wayland 보안 모델에서는 전역 키
   인터셉이 불가능합니다.
 - Windows 의 권한 상승 창과 일부 보안 입력 환경에서는 합성 붙여넣기가

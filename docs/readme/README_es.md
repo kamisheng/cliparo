@@ -4,15 +4,16 @@
 
 # Cliparo
 
-**Mantén ⌘⇧V. Elige. Suelta. Pega.**
+**Mantén ⌘⇧V (Ctrl⇧V en Windows). Elige. Suelta. Pega.**
 
-Un gestor de historial del portapapeles para macOS, ligero y con sensación
-nativa.<br>
-Construido con Tauri 2, Rust y Svelte 5. Tu portapapeles nunca sale de tu Mac.
+Un gestor de historial del portapapeles para macOS y Windows, ligero y con
+sensación nativa.<br>
+Construido con Tauri 2, Rust y Svelte 5. Tu portapapeles nunca sale de tu
+dispositivo.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](../../LICENSE)
 [![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-7fe3b8?style=flat-square&logo=apple&logoColor=black)](#empezar)
-[![Windows: in progress](https://img.shields.io/badge/Windows-in%20progress-f4c430?style=flat-square)](#limitaciones-conocidas)
+[![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-24c8db?style=flat-square&logo=windows&logoColor=black)](#empezar)
 
 <sub>[English](../../README.md) · [简体中文](README_zh.md) · [繁體中文](README_zh-TW.md) · [日本語](README_ja.md) · [한국어](README_ko.md) · **Español**</sub>
 
@@ -33,21 +34,21 @@ Copias un enlace, un fragmento de código, una captura o un archivo. Una hora
 después necesitas el anterior. Cliparo mantiene ese historial a un atajo de
 distancia.
 
-Mantén pulsado `⌘⇧V` y aparece un panel junto al cursor **sin robarle el foco a
-la aplicación en la que estás trabajando**. Elige un elemento con las flechas,
-un número o una búsqueda rápida. Suelta las teclas y Cliparo lo pega, con su
-formato original, justo donde estabas.
+Mantén pulsado `⌘⇧V` (`Ctrl⇧V` en Windows) y aparece un panel junto al cursor
+**sin robarle el foco a la aplicación en la que estás trabajando**. Elige un
+elemento con las flechas, un número o una búsqueda rápida. Suelta las teclas y
+Cliparo lo pega, con su formato original, justo donde estabas.
 
-Solo se intercepta esta combinación. `⌘V` normal nunca se ralentiza, los campos
-de contraseña siguen funcionando igual y nada se sube a ningún sitio.
+Solo se intercepta esta combinación. `⌘V` / `Ctrl V` normal nunca se ralentiza,
+los campos de contraseña siguen funcionando igual y nada se sube a ningún sitio.
 
 ## Cómo funciona
 
 <img src="../assets/readme/flow.png" alt="Cuatro pasos: mantén ⌘⇧V para abrir el panel; elige con flechas, números o búsqueda; suelta ⌘ para pegar; solo se intercepta ese atajo, así que ⌘V normal no se ve afectado." width="1000" />
 
-1. **Mantienes `⌘⇧V`.** Un tap global de eventos ve la combinación, la
-   absorbe y abre el panel junto al cursor. La app en primer plano nunca pierde
-   el foco.
+1. **Mantienes `⌘⇧V`** (`Ctrl⇧V` en Windows). Un gancho global ve la
+   combinación, la absorbe y abre el panel junto al cursor. La app en primer
+   plano nunca pierde el foco.
 2. **Eliges.** Las flechas se mueven por la cuadrícula, `1–9` saltan a una ranura
    y al escribir se filtra el historial con la búsqueda de texto completo de
    SQLite (FTS5).
@@ -61,8 +62,9 @@ de contraseña siguen funcionando igual y nada se sube a ningún sitio.
 - **Mantén, elige, suelta, pega** — el panel es una ventana no activable, así que
   tu aplicación mantiene el foco todo el tiempo. También puedes hacer clic en un
   elemento para pegarlo.
-- **Cero interferencias** — solo se captura `⌘⇧V`. `⌘V` normal queda intacto y
-  los contextos de entrada segura se degradan silenciosamente.
+- **Cero interferencias** — solo se captura `⌘⇧V` / `Ctrl⇧V`. `⌘V` / `Ctrl V`
+  normal queda intacto y los contextos de entrada segura se degradan
+  silenciosamente.
 - **Historial multiformato** — texto, HTML, RTF, imágenes y archivos se guardan
   con sus formatos originales y se restauran al pegar.
 - **Búsqueda local de texto completo** — FTS5 de SQLite, los resultados se
@@ -76,25 +78,27 @@ de contraseña siguen funcionando igual y nada se sube a ningún sitio.
 
 ## Empezar
 
-**Requisitos:** macOS 14 o posterior, Apple Silicon.
+**Requisitos:** macOS 14 o posterior (Apple Silicon), o Windows 11 (x64).
+En Windows el gancho global de teclado sigue en desarrollo; consulta las
+[limitaciones conocidas](#limitaciones-conocidas).
 
-**Instalación:** descarga el último `.dmg` desde
+**Instalación (macOS):** descarga el último `.dmg` desde
 [Releases](https://github.com/kamisheng/cliparo/releases) y arrastra Cliparo a
 Aplicaciones. Todavía no está notarizado, así que la primera vez macOS puede
 pedirte *Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente*.
 
-**Primera ejecución:** concede los permisos de **Accesibilidad** e **Entrada
-monitoreada** cuando se te solicite (ambos en *Ajustes del Sistema → Privacidad
-y seguridad*). Sin ellos Cliparo no puede detectar `⌘⇧V`; copiar y pegar con
-normalidad no se ve afectado.
+**Primera ejecución (macOS):** concede los permisos de **Accesibilidad** e
+**Entrada monitoreada** cuando se te solicite (ambos en *Ajustes del Sistema →
+Privacidad y seguridad*). Sin ellos Cliparo no puede detectar `⌘⇧V`; copiar y
+pegar con normalidad no se ve afectado.
 
-**Compilar desde el código:** necesitas [Node.js](https://nodejs.org/) 20+, Rust
-stable y Xcode Command Line Tools.
+**Compilar desde el código:** necesitas [Node.js](https://nodejs.org/) 20+ y Rust
+stable; en macOS también Xcode Command Line Tools.
 
 ```bash
 npm install
 npm run tauri dev      # desarrollo, con recarga en caliente
-npm run tauri build    # genera .app / .dmg
+npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
 
 Los detalles de firma y la resolución de problemas están en la
@@ -103,7 +107,8 @@ Los detalles de firma y la resolución de problemas están en la
 ## Privacidad por diseño
 
 - Todos los datos se quedan en tu máquina:
-  `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - macOS: `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - Windows: `%APPDATA%\com.kamisheng.cliparo\cliparo.db`
 - La base de datos es **SQLite sin cifrar** en esta fase. Para borrar el
   historial por completo, cierra Cliparo y elimina ese archivo.
 - Sin peticiones de red, sin telemetría y sin informes de fallos.
@@ -129,8 +134,10 @@ informarse en privado según [SECURITY.md](../../SECURITY.md).
 
 ## Limitaciones conocidas
 
-- El gancho global de teclado en Windows (`WH_KEYBOARD_LL`) todavía no está
-  implementado: hoy solo macOS es utilizable.
+- El soporte para Windows está en desarrollo: la monitorización del
+  portapapeles, el almacenamiento y la ventana del panel ya compilan y se
+  ejecutan; faltan el gancho global de teclado (`WH_KEYBOARD_LL`) y la
+  inyección de pegado con `SendInput`, así que `Ctrl⇧V` todavía no hace nada.
 - Linux / Wayland queda fuera de alcance: la intercepción global de teclas no es
   viable en el modelo de seguridad de Wayland.
 - Las ventanas elevadas de Windows y algunos contextos de entrada segura no

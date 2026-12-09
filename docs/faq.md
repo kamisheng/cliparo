@@ -88,7 +88,9 @@ arrangement and macOS version.
 
 ## Does it work on Windows or Linux?
 
-- **Windows:** not yet. The `WH_KEYBOARD_LL` hook is still to be implemented.
+- **Windows:** in progress. The app already builds and runs there (clipboard
+  monitoring, storage, panel), but the `WH_KEYBOARD_LL` hook and `SendInput`
+  paste injection are not implemented yet, so `Ctrl⇧V` does nothing.
 - **Linux / Wayland:** not supported and not planned — global key interception
   is not feasible under the Wayland security model.
 

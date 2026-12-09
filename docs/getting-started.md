@@ -1,21 +1,20 @@
 # Getting started
 
-This guide walks through installing Cliparo, granting the two macOS
-permissions it needs, building it from source, and removing it completely.
+This guide walks through installing Cliparo on macOS or Windows, granting the
+macOS permissions it needs, building it from source, and removing it completely.
 
 ## Requirements
 
 | | |
 |---|---|
-| OS | macOS 14 (Sonoma) or later |
-| CPU | Apple Silicon (arm64) |
-| Windows | In progress — the global key hook is not implemented yet |
+| macOS | 14 (Sonoma) or later on Apple Silicon (arm64) |
+| Windows | 11 x64 — in progress, the global key hook is not implemented yet |
 | Linux / Wayland | Not supported, by design |
 
-Cliparo is a menu-bar app: it does not appear in the Dock and does not take
-focus when the panel opens.
+Cliparo is a tray app: it does not appear in the Dock or taskbar and does not
+take focus when the panel opens.
 
-## Install from a release
+## Install from a release (macOS)
 
 1. Download the latest `.dmg` from
    [Releases](https://github.com/kamisheng/cliparo/releases).
@@ -26,7 +25,7 @@ The current builds are **not notarized by Apple**. On first launch, macOS may
 block the app; open *System Settings → Privacy & Security*, scroll down and
 click **Open Anyway**, then confirm.
 
-## First-run permissions
+## First-run permissions (macOS)
 
 Cliparo needs two permissions to see `⌘⇧V` globally. You will be prompted on
 first launch; you can also grant them manually:
@@ -47,12 +46,12 @@ Prerequisites:
 
 - [Node.js](https://nodejs.org/) 20 or later
 - Rust stable via [rustup](https://rustup.rs/)
-- Xcode Command Line Tools (`xcode-select --install`)
+- macOS only: Xcode Command Line Tools (`xcode-select --install`)
 
 ```bash
 npm install
 npm run tauri dev      # development build with hot reload
-npm run tauri build    # production .app / .dmg
+npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
 
 The development binary lives at

@@ -4,14 +4,14 @@
 
 # Cliparo
 
-**⌘⇧V を押して、選んで、離して、貼り付け。**
+**⌘⇧V（Windows は Ctrl⇧V）を押して、選んで、離して、貼り付け。**
 
-軽量でネイティブな操作感の macOS クリップボード履歴マネージャー。<br>
-Tauri 2・Rust・Svelte 5 で構築。データは決してあなたの Mac の外に出ません。
+軽量でネイティブな操作感の macOS / Windows クリップボード履歴マネージャー。<br>
+Tauri 2・Rust・Svelte 5 で構築。データは決してあなたのデバイスの外に出ません。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](../../LICENSE)
 [![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-7fe3b8?style=flat-square&logo=apple&logoColor=black)](#はじめに)
-[![Windows: in progress](https://img.shields.io/badge/Windows-in%20progress-f4c430?style=flat-square)](#既知の制限)
+[![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-24c8db?style=flat-square&logo=windows&logoColor=black)](#はじめに)
 
 <sub>[English](../../README.md) · [简体中文](README_zh.md) · [繁體中文](README_zh-TW.md) · **日本語** · [한국어](README_ko.md) · [Español](README_es.md)</sub>
 
@@ -32,20 +32,22 @@ Tauri 2・Rust・Svelte 5 で構築。データは決してあなたの Mac の�
 あとで必要になるのはその一つ前だった、という経験はありませんか。Cliparo は
 その履歴をワンキーで呼び出せるようにします。
 
-`⌘⇧V` を押し続けると、カーソルの横にパネルが開きます。**前面アプリの
-フォーカスは奪いません**。矢印キー、数字キー、またはその場で検索して項目を
-選び、キーを離せば、元のフォーマットのまま今いた場所へ貼り付けます。
+`⌘⇧V`（Windows は `Ctrl⇧V`）を押し続けると、カーソルの横にパネルが開きます。
+**前面アプリのフォーカスは奪いません**。矢印キー、数字キー、またはその場で
+検索して項目を選び、キーを離せば、元のフォーマットのまま今いた場所へ
+貼り付けます。
 
-インターセプトするのはこのショートカットだけ。通常の `⌘V` は一切遅延せず、
-パスワード欄もこれまで通り動作し、内容がアップロードされることもありません。
+インターセプトするのはこのショートカットだけ。通常の `⌘V` / `Ctrl V` は
+一切遅延せず、パスワード欄もこれまで通り動作し、内容がアップロードされる
+こともありません。
 
 ## 仕組み
 
 <img src="../assets/readme/flow.png" alt="4 つのステップ：⌘⇧V を押し続けてパネルを開く。矢印・数字・検索で選ぶ。⌘ を離して貼り付け。このショートカットだけをインターセプトし、通常の ⌘V には影響しない。" width="1000" />
 
-1. **`⌘⇧V` を押し続けます。** グローバルイベントタップがこの組み合わせを
-   検知して取り込み、カーソル付近にパネルを開きます。前面アプリはフォーカスを
-   保ったままです。
+1. **`⌘⇧V`（Windows は `Ctrl⇧V`）を押し続けます。** グローバルフックが
+   この組み合わせを検知して取り込み、カーソル付近にパネルを開きます。
+   前面アプリはフォーカスを保ったままです。
 2. **選びます。** 矢印キーでグリッドを移動、`1–9` でスロットへ直接ジャンプ、
    入力した文字は SQLite FTS5 の全文検索で履歴を絞り込みます。
 3. **離します。** Cliparo はテキスト・HTML・RTF・画像・ファイルの元の
@@ -57,8 +59,8 @@ Tauri 2・Rust・Svelte 5 で構築。データは決してあなたの Mac の�
 
 - **押して選び、離して貼る** —— パネルは**非アクティブ化ウィンドウ**なので、
   操作中のアプリは常にフォーカスを保持。クリックでの貼り付けにも対応。
-- **ノイズゼロ** —— 取り込むのは `⌘⇧V` だけ。通常の `⌘V` は無影響、
-  セキュア入力のコンテキストでは自動的に退きます。
+- **ノイズゼロ** —— 取り込むのは `⌘⇧V` / `Ctrl⇧V` だけ。通常の `⌘V` /
+  `Ctrl V` は無影響、セキュア入力のコンテキストでは自動的に退きます。
 - **マルチフォーマット履歴** —— テキスト・HTML・RTF・画像・ファイルを
   元のフォーマットで保存・復元。
 - **ローカル全文検索** —— SQLite FTS5 によるインクリメンタル検索。
@@ -70,26 +72,27 @@ Tauri 2・Rust・Svelte 5 で構築。データは決してあなたの Mac の�
 
 ## はじめに
 
-**要件：** macOS 14 以降、Apple Silicon。
+**要件：** macOS 14 以降（Apple Silicon）、または Windows 11（x64）。
+Windows のグローバルキーフックは実装中です。[既知の制限](#既知の制限)を参照。
 
-**インストール：** [Releases](https://github.com/kamisheng/cliparo/releases)
+**インストール（macOS）：** [Releases](https://github.com/kamisheng/cliparo/releases)
 から最新の `.dmg` をダウンロードし、Cliparo を「アプリケーション」へ
 ドラッグしてください。現在は公証されていないため、初回起動時に
 「システム設定 → プライバシーとセキュリティ」で「このまま開く」が必要な
 場合があります。
 
-**初回起動時：** プロンプトに従って **アクセシビリティ** と **入力監視** の
-2 つの権限を付与してください（どちらも「システム設定 → プライバシーと
-セキュリティ」内）。この権限がないと Cliparo は `⌘⇧V` を認識できませんが、
-通常のコピー＆ペーストには一切影響しません。
+**初回起動時（macOS）：** プロンプトに従って **アクセシビリティ** と
+**入力監視** の 2 つの権限を付与してください（どちらも「システム設定 →
+プライバシーとセキュリティ」内）。この権限がないと Cliparo は `⌘⇧V` を
+認識できませんが、通常のコピー＆ペーストには一切影響しません。
 
-**ソースからビルド：** [Node.js](https://nodejs.org/) 20 以上、Rust stable、
-Xcode Command Line Tools が必要です。
+**ソースからビルド：** [Node.js](https://nodejs.org/) 20 以上と Rust stable が
+必要です。macOS では Xcode Command Line Tools も必要です。
 
 ```bash
 npm install
 npm run tauri dev      # 開発モード（ホットリロード）
-npm run tauri build    # .app / .dmg をビルド
+npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
 
 署名の詳細とトラブルシューティングは
@@ -98,7 +101,8 @@ npm run tauri build    # .app / .dmg をビルド
 ## プライバシー設計
 
 - すべてのデータはローカルのみ：
-  `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - macOS：`~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - Windows：`%APPDATA%\com.kamisheng.cliparo\cliparo.db`
 - 現時点では**暗号化されていない SQLite** です。履歴を完全に消すには
   Cliparo を終了してこのファイルを削除してください。
 - ネットワーク通信・テレメトリー・クラッシュレポートなし。
@@ -124,8 +128,9 @@ Issue・ドキュメント改善・Pull Request を歓迎します。まず
 
 ## 既知の制限
 
-- Windows のグローバルキーフック（`WH_KEYBOARD_LL`）は未実装で、現時点で
-  動作するのは macOS のみです。
+- Windows 対応は開発中：クリップボード監視・ストレージ・パネルウィンドウは
+  既にコンパイル・実行できます。グローバルキーフック（`WH_KEYBOARD_LL`）と
+  `SendInput` による貼り付け注入が未実装のため、`Ctrl⇧V` はまだ反応しません。
 - Linux / Wayland は対象外：Wayland のセキュリティモデルではグローバルな
   キーインターセプトは実現できません。
 - Windows の昇格ウィンドウや一部のセキュア入力では合成ペーストを受け付け

@@ -4,14 +4,14 @@
 
 # Cliparo
 
-**Hold ⌘⇧V. Pick. Release. Paste.**
+**Hold ⌘⇧V (Ctrl⇧V on Windows). Pick. Release. Paste.**
 
-A lightweight, native-feeling clipboard history manager for macOS.<br>
-Built with Tauri 2, Rust and Svelte 5. Your clipboard never leaves your Mac.
+A lightweight, native-feeling clipboard history manager for macOS and Windows.<br>
+Built with Tauri 2, Rust and Svelte 5. Your clipboard never leaves your machine.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
 [![Platform: macOS 14+](https://img.shields.io/badge/platform-macOS%2014%2B-7fe3b8?style=flat-square&logo=apple&logoColor=black)](#get-started)
-[![Windows: in progress](https://img.shields.io/badge/Windows-in%20progress-f4c430?style=flat-square&logo=windows95&logoColor=black)](#known-limitations)
+[![Platform: Windows 11](https://img.shields.io/badge/platform-Windows%2011-24c8db?style=flat-square&logo=windows&logoColor=black)](#get-started)
 [![Built with Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square&logo=tauri&logoColor=black)](https://tauri.app)
 [![Svelte 5](https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=white)](https://svelte.dev)
 
@@ -33,20 +33,20 @@ Built with Tauri 2, Rust and Svelte 5. Your clipboard never leaves your Mac.
 Copy something — a link, a snippet, a screenshot, a file. An hour later you need
 the one before it. Cliparo keeps that history one keystroke away.
 
-Hold `⌘⇧V` and a panel appears next to your cursor without stealing focus from
-the app you are working in. Pick an item with the arrow keys, a number, or a
-quick search. Release the keys and Cliparo pastes it — in its original format —
-right where you were.
+Hold `⌘⇧V` (`Ctrl⇧V` on Windows) and a panel appears next to your cursor without
+stealing focus from the app you are working in. Pick an item with the arrow keys,
+a number, or a quick search. Release the keys and Cliparo pastes it — in its
+original format — right where you were.
 
-Only this one shortcut is intercepted. Normal `⌘V` is never delayed, password
-fields keep working exactly as before, and nothing is ever uploaded.
+Only this one shortcut is intercepted. Normal `⌘V` / `Ctrl V` is never delayed,
+password fields keep working exactly as before, and nothing is ever uploaded.
 
 ## How it works
 
 <img src="docs/assets/readme/flow.png" alt="Four steps: hold ⌘⇧V to open the panel; pick an item with arrows, numbers or search; release ⌘ to paste; only the shortcut is intercepted, so normal ⌘V is untouched." width="1000" />
 
-1. **You hold `⌘⇧V`.** A global event tap sees the combo, swallows it, and opens
-   the panel near your cursor. The frontmost app never loses focus.
+1. **You hold `⌘⇧V`** (or `Ctrl⇧V`). A global hook sees the combo, swallows it,
+   and opens the panel near your cursor. The frontmost app never loses focus.
 2. **You pick.** Arrow keys move through the grid, `1–9` jump straight to a
    slot, and typing filters history with SQLite FTS5 full-text search.
 3. **You release.** Cliparo restores the item in its original formats — text,
@@ -58,37 +58,40 @@ fields keep working exactly as before, and nothing is ever uploaded.
 
 - **Hold to pick, release to paste** — the panel is a non-activating window, so
   your current app keeps focus the whole time. Click an item to paste it too.
-- **Zero interference** — only `⌘⇧V` is intercepted. Normal `⌘V` is untouched,
-  and Secure Input contexts (password fields) degrade silently.
+- **Zero interference** — only `⌘⇧V` / `Ctrl⇧V` is intercepted. Normal `⌘V` /
+  `Ctrl V` is untouched, and Secure Input contexts (password fields) degrade
+  silently.
 - **Multi-format history** — text, HTML, RTF, images and files are stored with
   their original formats and restored on paste.
 - **Local full-text search** — SQLite FTS5 incremental search, results as you type.
 - **Pin favorites** — keep frequently used items at the top of the list.
 - **Private by default** — content copied from `1Password` and `Keychain Access`
-  is never stored. No network access, no telemetry, no auto-update checks.
+  (macOS) is never stored. No network access, no telemetry, no auto-update checks.
 - **Automatic cleanup** — keeps the most recent 500 items for 90 days by
   default (pinned items are never cleaned).
 
 ## Get started
 
-**Requirements:** macOS 14 or later, Apple Silicon.
+**Requirements:** macOS 14+ on Apple Silicon, or Windows 11 x64.
+On Windows the global key hook is still being implemented — see
+[known limitations](#known-limitations).
 
-**Install:** grab the latest `.dmg` from
+**Install (macOS):** grab the latest `.dmg` from
 [Releases](https://github.com/kamisheng/cliparo/releases) and drag Cliparo into
 Applications. The app is not notarized yet, so the first launch may require
 *System Settings → Privacy & Security → Open Anyway*.
 
-**First run:** grant two permissions when prompted — *Accessibility* and *Input
-Monitoring* (both under *System Settings → Privacy & Security*). Without them
-Cliparo cannot see `⌘⇧V`; normal copying and pasting are unaffected.
+**First run (macOS):** grant two permissions when prompted — *Accessibility* and
+*Input Monitoring* (both under *System Settings → Privacy & Security*). Without
+them Cliparo cannot see `⌘⇧V`; normal copying and pasting are unaffected.
 
 **Build from source:** you need [Node.js](https://nodejs.org/) 20+, Rust stable
-and Xcode Command Line Tools.
+and Xcode Command Line Tools on macOS.
 
 ```bash
 npm install
 npm run tauri dev      # development, with hot reload
-npm run tauri build    # .app / .dmg bundle
+npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
 
 Details, signing notes and troubleshooting live in the
@@ -97,7 +100,8 @@ Details, signing notes and troubleshooting live in the
 ## Privacy by design
 
 - All data stays on your machine:
-  `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - macOS: `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`
+  - Windows: `%APPDATA%\com.kamisheng.cliparo\cliparo.db`
 - The database is **unencrypted SQLite** at this stage. To wipe your history
   completely, quit Cliparo and delete that file.
 - No network requests, no telemetry, no crash reporting.
@@ -128,8 +132,10 @@ please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Security issues follow
 
 ## Known limitations
 
-- The Windows global key hook (`WH_KEYBOARD_LL`) is not implemented yet —
-  macOS is the only usable platform today.
+- Windows support is in progress. Clipboard monitoring, storage and the panel
+  window already compile and run there; the global key hook (`WH_KEYBOARD_LL`)
+  and the `SendInput` paste injection are still missing, so `Ctrl⇧V` does
+  nothing yet.
 - Linux / Wayland is out of scope: global key interception is not feasible
   under the Wayland security model.
 - Elevated Windows windows and some Secure Input contexts cannot receive the

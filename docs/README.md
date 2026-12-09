@@ -1,7 +1,8 @@
 # Cliparo Documentation
 
-Cliparo is a lightweight, native-feeling clipboard history manager for macOS.
-Hold `⌘⇧V`, pick an item, release to paste. Everything stays on your machine.
+Cliparo is a lightweight, native-feeling clipboard history manager for macOS and
+Windows. Hold `⌘⇧V` (`Ctrl⇧V` on Windows), pick an item, release to paste.
+Everything stays on your machine.
 
 > The README is available in
 > [English](../README.md) ·
