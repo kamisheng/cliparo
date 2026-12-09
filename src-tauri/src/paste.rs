@@ -29,6 +29,9 @@ pub fn paste_item(app: &AppHandle, item: &Item, payload: Option<&[u8]>) -> Resul
     #[cfg(target_os = "macos")]
     synthesize_cmd_v()?;
 
+    #[cfg(target_os = "windows")]
+    synthesize_ctrl_v()?;
+
     Ok(())
 }
 
@@ -104,5 +107,74 @@ fn synthesize_cmd_v() -> Result<(), String> {
     up.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, PASTE_MARKER);
     up.post(CGEventTapLocation::HID);
 
+    Ok(())
+}
+
+/// 松手时用户还按着 Ctrl+Shift，前台 App 的修饰键状态也停在那里，
+/// 直接发 V 会变成 Ctrl+Shift+V（多数应用是“粘贴为纯文本”或无效）。
+/// 先把 Shift/Ctrl 的 keyup 还给它，再补一对干净的 Ctrl+V。
+/// 全程带 PASTE_MARKER，输入钩子放行、也不动钩子的修饰键跟踪。
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_SHIFT,
+    VK_V,
+};
+
+/// 松手时用户还按着 Ctrl+Shift，前台 App 的修饰键状态也停在那里，
+/// 直接发 V 会变成 Ctrl+Shift+V（多数应用是“粘贴为纯文本”或无效）。
+/// 先把 Shift/Ctrl 的 keyup 还给它，再补一对干净的 Ctrl+V。
+/// 全程带 PASTE_MARKER，输入钩子放行、也不动钩子的修饰键跟踪。
+#[cfg(target_os = "windows")]
+fn synthesize_ctrl_v() -> Result<(), String> {
+    let inputs = [
+        key_input(VK_SHIFT, true),
+        key_input(VK_CONTROL, true),
+        key_input(VK_CONTROL, false),
+        key_input(VK_V, false),
+        key_input(VK_V, true),
+        key_input(VK_CONTROL, true),
+    ];
+    send_inputs(&inputs).map_err(|_| "合成 Ctrl+V 失败（可能被系统 UIPI 拦截）".to_string())
+}
+
+/// 组合键以非粘贴方式结束（面板已被点掉后再松 Ctrl）时，
+/// 钩子吞掉了物理修饰键的 keyup，前台 App 会误以为 Ctrl/Shift 还按着。
+/// 把这两个 keyup 补还给它。
+#[cfg(target_os = "windows")]
+pub fn release_combo_modifiers() {
+    let inputs = [key_input(VK_SHIFT, true), key_input(VK_CONTROL, true)];
+    if send_inputs(&inputs).is_err() {
+        eprintln!("[cliparo] 还原修饰键状态失败");
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn key_input(vk: u16, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: PASTE_MARKER as usize,
+            },
+        },
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_inputs(inputs: &[INPUT]) -> Result<(), ()> {
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent != inputs.len() as u32 {
+        return Err(());
+    }
     Ok(())
 }

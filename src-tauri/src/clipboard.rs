@@ -47,9 +47,14 @@ fn read_clipboard(ctx: &ClipboardContext) -> Option<Captured> {
     // 1) 文件优先
     if let Ok(files) = ctx.get_files() {
         if !files.is_empty() {
-            let names: Vec<&str> = files
+            let names: Vec<String> = files
                 .iter()
-                .map(|path| path.rsplit('/').next().unwrap_or(path))
+                .map(|path| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone())
+                })
                 .collect();
             let text = files.join("\n");
             return Some(Captured {

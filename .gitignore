@@ -9,7 +9,7 @@ node_modules
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 
-# macOS 签名与描述文件（绝不提交）
+# macOS 签名与描述文件
 *.p12
 *.cer
 *.mobileprovision
