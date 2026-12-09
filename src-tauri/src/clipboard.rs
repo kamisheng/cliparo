@@ -281,7 +281,62 @@ fn frontmost_app() -> (Option<String>, Option<String>) {
     (None, None)
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows：取前台窗口所属进程的可执行文件名。
+/// 应用名去掉 `.exe`，这样默认排除项（如 `1Password`）也能匹配。
+#[cfg(target_os = "windows")]
+fn frontmost_app() -> (Option<String>, Option<String>) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return (None, None);
+        }
+
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return (None, None);
+        }
+
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return (None, None);
+        }
+
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        if ok == 0 {
+            return (None, None);
+        }
+
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let Some(file) = std::path::Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        else {
+            return (None, None);
+        };
+
+        let stem = file
+            .strip_suffix(".exe")
+            .or_else(|| file.strip_suffix(".EXE"))
+            .unwrap_or(&file)
+            .to_string();
+
+        (Some(stem), Some(file))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn frontmost_app() -> (Option<String>, Option<String>) {
     (None, None)
 }

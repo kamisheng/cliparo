@@ -1,6 +1,6 @@
 [package]
 name = "cliparo"
-version = "0.2.0"
+version = "0.2.1"
 description = "Cliparo - 跨平台剪贴板历史管理器"
 authors = ["kamisheng"]
 license = "MIT"
@@ -47,6 +47,7 @@ objc2-foundation = { version = "0.3", features = ["NSDictionary"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }

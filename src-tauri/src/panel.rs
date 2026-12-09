@@ -18,6 +18,49 @@ tauri_panel! {
     })
 }
 
+/// Windows 面板会正常激活以接收搜索输入，因此打开前要记住前台窗口，
+/// 关闭/粘贴时把焦点还回去，否则合成的 Ctrl+V 会落到面板自己身上。
+#[cfg(target_os = "windows")]
+mod foreground {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    };
+
+    static PREV: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn remember() {
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return;
+        }
+
+        // 前台窗口属于本进程时说明面板还没真正隐藏，别把面板自己记成粘贴目标
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == std::process::id() {
+            return;
+        }
+
+        PREV.store(hwnd as isize, Ordering::Relaxed);
+    }
+
+    pub fn restore() {
+        let raw = PREV.swap(0, Ordering::Relaxed);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = raw as HWND;
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
 pub const PANEL_LABEL: &str = "panel";
 // 内容舞台的逻辑尺寸：正好容纳 5×2 个 104px 方块（5*104 + 4*10 = 560）加左右内边距；
 // 上下各留出空间，给「贴边展开」的 200px 正方形预览用。
@@ -114,6 +157,12 @@ struct PanelFrame {
 /// 从而实现「不取消就无法操作其他内容」的全屏模态。
 /// 前端渲染完成并调用 `reveal` 后才真正显示窗口，避免“先亮出旧内容再刷新”的两次闪烁。
 pub fn request_show(app: &AppHandle) {
+    // 面板还没显示，此刻的前台窗口就是用户正在用的 App，先记下来
+    #[cfg(target_os = "windows")]
+    if !PENDING.load(Ordering::SeqCst) {
+        foreground::remember();
+    }
+
     PENDING.store(true, Ordering::SeqCst);
     REVEALED.store(false, Ordering::SeqCst);
 
@@ -214,8 +263,17 @@ pub fn hide_panel(app: &AppHandle) {
             if let Some(window) = handle.get_webview_window(PANEL_LABEL) {
                 let _ = window.hide();
             }
+            #[cfg(target_os = "windows")]
+            foreground::restore();
         }
     });
+}
+
+/// Windows：把焦点还给打开面板前的前台窗口。
+/// 粘贴前同步调用一次，确保随后的合成按键落到正确的窗口，而不是面板。
+#[cfg(target_os = "windows")]
+pub fn restore_foreground() {
+    foreground::restore();
 }
 
 /// 计算「窗口铺满显示器」的物理边界，以及内容舞台在窗口内的逻辑偏移。

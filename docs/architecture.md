@@ -108,7 +108,9 @@ items beyond the cap or older than the expiry window; pinned items are exempt.
   a hold-to-wait design would add latency to every paste on the system.
 - **Non-activating panel.** The hard requirement is receiving arrow keys without
   stealing focus. This drove the choice of `NSPanel` with
-  `NonactivatingPanel` / `becomesKeyOnlyIfNeeded` behavior.
+  `NonactivatingPanel` / `becomesKeyOnlyIfNeeded` behavior. On Windows the panel
+  is a normal activating window (so search and IME work); it remembers the
+  foreground window when it opens and hands focus back before pasting.
 - **Marker-based anti-loop.** Synthetic paste events carry a unique marker in
   `kCGEventSourceUserData`; the tap lets them through by identity, not timing.
 - **Callback discipline.** The tap callback only enqueues. Database queries,
@@ -125,5 +127,5 @@ items beyond the cap or older than the expiry window; pinned items are exempt.
 | Platform | Status |
 |---|---|
 | macOS 14+ (Apple Silicon) | Working: tap, panel, storage, multi-format paste |
-| Windows | Planned: `WH_KEYBOARD_LL` hook, `WS_EX_NOACTIVATE` panel, `SendInput` paste |
+| Windows | Working: `WH_KEYBOARD_LL` hook, panel with focus hand-back, `SendInput` paste |
 | Linux / Wayland | Out of scope — global interception is not viable under Wayland |

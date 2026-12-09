@@ -67,7 +67,6 @@ App 的焦點**。用方向鍵、數字鍵或即時搜尋選取一筆，放開�
 ## 快速開始
 
 **系統需求：** macOS 14+（Apple Silicon）或 Windows 11（x64）。
-Windows 端的全域鍵盤鉤子仍在實作中，見[已知限制](#已知限制)。
 
 **安裝（macOS）：** 從 [Releases](https://github.com/kamisheng/cliparo/releases)
 下載最新的 `.dmg`，將 Cliparo 拖進「應用程式」。目前尚未公證，第一次開啟可能需要
@@ -116,8 +115,8 @@ npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 
 ## 已知限制
 
-- Windows 支援開發中：剪貼簿監聽、儲存與面板視窗已能編譯執行；全域鍵盤鉤子
-  （`WH_KEYBOARD_LL`）與 `SendInput` 貼上注入尚未實作，`Ctrl⇧V` 暫時沒有反應。
+- Windows 端已可用：全域鍵盤鉤子（`WH_KEYBOARD_LL`）、面板與 `SendInput` 貼上注入
+  均已實作。檔案條目暫顯示副檔名而非系統圖示；提權（系統管理員）視窗無法接收合成貼上。
 - 不支援 Linux / Wayland：Wayland 安全模型下無法實作全域按鍵攔截。
 - Windows 提權視窗、部分安全輸入情境無法接收合成貼上。
 - 尚無圖形化設定介面，`max_items`、`expire_days`、`excluded_apps` 需透過

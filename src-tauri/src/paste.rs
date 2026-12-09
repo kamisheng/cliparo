@@ -24,6 +24,10 @@ pub fn paste_item(app: &AppHandle, item: &Item, payload: Option<&[u8]>) -> Resul
     let ctx = ClipboardContext::new().map_err(|err| format!("剪贴板不可用: {err}"))?;
     write_clipboard(&ctx, item, payload).map_err(|err| format!("写入剪贴板失败: {err}"))?;
 
+    // 面板在 Windows 上是激活窗口，先把焦点还给原来的 App，合成按键才会落到它身上
+    #[cfg(target_os = "windows")]
+    crate::panel::restore_foreground();
+
     std::thread::sleep(std::time::Duration::from_millis(120));
 
     #[cfg(target_os = "macos")]

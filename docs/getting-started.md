@@ -8,7 +8,7 @@ macOS permissions it needs, building it from source, and removing it completely.
 | | |
 |---|---|
 | macOS | 14 (Sonoma) or later on Apple Silicon (arm64) |
-| Windows | 11 x64 — in progress, the global key hook is not implemented yet |
+| Windows | 11 x64 — supported; see known limitations in the README |
 | Linux / Wayland | Not supported, by design |
 
 Cliparo is a tray app: it does not appear in the Dock or taskbar and does not

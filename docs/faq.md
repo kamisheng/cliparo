@@ -88,9 +88,10 @@ arrangement and macOS version.
 
 ## Does it work on Windows or Linux?
 
-- **Windows:** in progress. The app already builds and runs there (clipboard
-  monitoring, storage, panel), but the `WH_KEYBOARD_LL` hook and `SendInput`
-  paste injection are not implemented yet, so `Ctrl⇧V` does nothing.
+- **Windows:** supported. The `WH_KEYBOARD_LL` hook, the panel and the
+  `SendInput` paste injection are implemented. File tiles show the extension
+  instead of the system icon, and elevated (administrator) windows cannot
+  receive the synthetic paste.
 - **Linux / Wayland:** not supported and not planned — global key interception
   is not feasible under the Wayland security model.
 

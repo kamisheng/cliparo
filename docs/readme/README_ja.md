@@ -73,7 +73,6 @@ Tauri 2・Rust・Svelte 5 で構築。データは決してあなたのデバイ
 ## はじめに
 
 **要件：** macOS 14 以降（Apple Silicon）、または Windows 11（x64）。
-Windows のグローバルキーフックは実装中です。[既知の制限](#既知の制限)を参照。
 
 **インストール（macOS）：** [Releases](https://github.com/kamisheng/cliparo/releases)
 から最新の `.dmg` をダウンロードし、Cliparo を「アプリケーション」へ
@@ -128,9 +127,9 @@ Issue・ドキュメント改善・Pull Request を歓迎します。まず
 
 ## 既知の制限
 
-- Windows 対応は開発中：クリップボード監視・ストレージ・パネルウィンドウは
-  既にコンパイル・実行できます。グローバルキーフック（`WH_KEYBOARD_LL`）と
-  `SendInput` による貼り付け注入が未実装のため、`Ctrl⇧V` はまだ反応しません。
+- Windows は利用可能：グローバルキーフック（`WH_KEYBOARD_LL`）・パネル・
+  `SendInput` による貼り付け注入を実装済みです。ファイルタイルはシステムアイコン
+  の代わりに拡張子を表示し、管理者権限のウィンドウには合成貼り付けが届きません。
 - Linux / Wayland は対象外：Wayland のセキュリティモデルではグローバルな
   キーインターセプトは実現できません。
 - Windows の昇格ウィンドウや一部のセキュア入力では合成ペーストを受け付け

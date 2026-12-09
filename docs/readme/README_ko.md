@@ -70,7 +70,6 @@ Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 내 기기 밖�
 ## 시작하기
 
 **요구 사항:** macOS 14 이상 (Apple Silicon) 또는 Windows 11 (x64).
-Windows 의 전역 키 훅은 아직 구현 중입니다. [알려진 제한](#알려진-제한) 참고.
 
 **설치 (macOS):** [Releases](https://github.com/kamisheng/cliparo/releases) 에서
 최신 `.dmg` 를 받아 Cliparo 를 「응용 프로그램」 으로 옮기세요. 아직 Apple 공인을
@@ -123,9 +122,9 @@ npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 
 ## 알려진 제한
 
-- Windows 지원은 개발 중입니다. 클립보드 감시, 저장소, 패널 창은 이미
-  컴파일·실행되지만, 전역 키 훅(`WH_KEYBOARD_LL`) 과 `SendInput` 붙여넣기
-  주입이 아직 없어 `Ctrl⇧V` 는 동작하지 않습니다.
+- Windows 지원: 전역 키 훅(`WH_KEYBOARD_LL`), 패널, `SendInput` 붙여넣기 주입이
+  구현되어 있습니다. 파일 타일은 시스템 아이콘 대신 확장자를 표시하며, 관리자
+  권한 창에는 합성 붙여넣기가 전달되지 않습니다.
 - Linux / Wayland 는 지원하지 않습니다. Wayland 보안 모델에서는 전역 키
   인터셉이 불가능합니다.
 - Windows 의 권한 상승 창과 일부 보안 입력 환경에서는 합성 붙여넣기가

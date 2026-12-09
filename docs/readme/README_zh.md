@@ -67,7 +67,6 @@ App 的焦点**。用方向键、数字键或即时搜索选中一项，松开�
 ## 快速开始
 
 **系统要求：** macOS 14+（Apple Silicon）或 Windows 11（x64）。
-Windows 端的全局键钩子仍在实现中，见[已知限制](#已知限制)。
 
 **安装（macOS）：** 从 [Releases](https://github.com/kamisheng/cliparo/releases)
 下载最新的 `.dmg`，把 Cliparo 拖入「应用程序」。目前尚未公证，首次打开可能需要
@@ -116,8 +115,8 @@ npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 
 ## 已知限制
 
-- Windows 支持开发中：剪贴板监听、存储与面板窗口已能编译运行；全局键钩子
-  （`WH_KEYBOARD_LL`）和 `SendInput` 粘贴注入尚未实现，`Ctrl⇧V` 暂时没有反应。
+- Windows 端已可用：全局键钩子（`WH_KEYBOARD_LL`）、面板与 `SendInput` 粘贴注入
+  均已实现。文件条目暂显示扩展名而非系统图标；提权（管理员）窗口无法接收合成粘贴。
 - 不支持 Linux / Wayland：Wayland 安全模型下无法实现全局按键拦截。
 - Windows 提权窗口、部分安全输入场景无法接收合成粘贴。
 - 暂无图形化设置界面，`max_items`、`expire_days`、`excluded_apps` 需通过

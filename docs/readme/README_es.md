@@ -79,8 +79,6 @@ los campos de contraseña siguen funcionando igual y nada se sube a ningún siti
 ## Empezar
 
 **Requisitos:** macOS 14 o posterior (Apple Silicon), o Windows 11 (x64).
-En Windows el gancho global de teclado sigue en desarrollo; consulta las
-[limitaciones conocidas](#limitaciones-conocidas).
 
 **Instalación (macOS):** descarga el último `.dmg` desde
 [Releases](https://github.com/kamisheng/cliparo/releases) y arrastra Cliparo a
@@ -134,10 +132,10 @@ informarse en privado según [SECURITY.md](../../SECURITY.md).
 
 ## Limitaciones conocidas
 
-- El soporte para Windows está en desarrollo: la monitorización del
-  portapapeles, el almacenamiento y la ventana del panel ya compilan y se
-  ejecutan; faltan el gancho global de teclado (`WH_KEYBOARD_LL`) y la
-  inyección de pegado con `SendInput`, así que `Ctrl⇧V` todavía no hace nada.
+- Windows es funcional: el gancho global de teclado (`WH_KEYBOARD_LL`), el panel
+  y la inyección de pegado con `SendInput` están implementados. Las fichas de
+  archivo muestran la extensión en lugar del icono del sistema, y las ventanas
+  elevadas (administrador) no reciben el pegado sintético.
 - Linux / Wayland queda fuera de alcance: la intercepción global de teclas no es
   viable en el modelo de seguridad de Wayland.
 - Las ventanas elevadas de Windows y algunos contextos de entrada segura no

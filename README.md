@@ -46,7 +46,9 @@ password fields keep working exactly as before, and nothing is ever uploaded.
 <img src="docs/assets/readme/flow.png" alt="Four steps: hold ⌘⇧V to open the panel; pick an item with arrows, numbers or search; release ⌘ to paste; only the shortcut is intercepted, so normal ⌘V is untouched." width="1000" />
 
 1. **You hold `⌘⇧V`** (or `Ctrl⇧V`). A global hook sees the combo, swallows it,
-   and opens the panel near your cursor. The frontmost app never loses focus.
+   and opens the panel near your cursor. On macOS the frontmost app never loses
+   focus; on Windows the panel takes focus for typing and returns it before the
+   paste.
 2. **You pick.** Arrow keys move through the grid, `1–9` jump straight to a
    slot, and typing filters history with SQLite FTS5 full-text search.
 3. **You release.** Cliparo restores the item in its original formats — text,
@@ -56,8 +58,9 @@ password fields keep working exactly as before, and nothing is ever uploaded.
 
 ## Features
 
-- **Hold to pick, release to paste** — the panel is a non-activating window, so
-  your current app keeps focus the whole time. Click an item to paste it too.
+- **Hold to pick, release to paste** — on macOS the panel never takes focus; on
+  Windows it takes focus for typing and hands it back before pasting. Click an
+  item to paste it too.
 - **Zero interference** — only `⌘⇧V` / `Ctrl⇧V` is intercepted. Normal `⌘V` /
   `Ctrl V` is untouched, and Secure Input contexts (password fields) degrade
   silently.
@@ -73,8 +76,6 @@ password fields keep working exactly as before, and nothing is ever uploaded.
 ## Get started
 
 **Requirements:** macOS 14+ on Apple Silicon, or Windows 11 x64.
-On Windows the global key hook is still being implemented — see
-[known limitations](#known-limitations).
 
 **Install (macOS):** grab the latest `.dmg` from
 [Releases](https://github.com/kamisheng/cliparo/releases) and drag Cliparo into
@@ -132,10 +133,10 @@ please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Security issues follow
 
 ## Known limitations
 
-- Windows support is in progress. Clipboard monitoring, storage and the panel
-  window already compile and run there; the global key hook (`WH_KEYBOARD_LL`)
-  and the `SendInput` paste injection are still missing, so `Ctrl⇧V` does
-  nothing yet.
+- Windows support is functional: the `WH_KEYBOARD_LL` hook, the panel and the
+  `SendInput` paste injection are implemented. File tiles show the extension
+  instead of the system icon, and elevated (administrator) windows cannot
+  receive the synthetic paste.
 - Linux / Wayland is out of scope: global key interception is not feasible
   under the Wayland security model.
 - Elevated Windows windows and some Secure Input contexts cannot receive the
