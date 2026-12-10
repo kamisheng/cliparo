@@ -86,14 +86,24 @@ Applications. The app is not notarized yet, so the first launch may require
 *Input Monitoring* (both under *System Settings → Privacy & Security*). Without
 them Cliparo cannot see `⌘⇧V`; normal copying and pasting are unaffected.
 
-**Build from source:** you need [Node.js](https://nodejs.org/) 20+, Rust stable
-and Xcode Command Line Tools on macOS.
+**Build from source:** you need [Node.js](https://nodejs.org/) 20+ and Rust
+stable (via [rustup](https://rustup.rs/)).
+
+- macOS: Xcode Command Line Tools (`xcode-select --install`).
+- Windows: **Microsoft C++ Build Tools** — select the "Desktop development with
+  C++" workload in the Visual Studio Installer. WebView2 is preinstalled on
+  Windows 11.
 
 ```bash
+git clone https://github.com/kamisheng/cliparo.git
+cd cliparo
 npm install
 npm run tauri dev      # development, with hot reload
 npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
+
+The first build compiles the Rust dependencies and takes a while. Windows
+bundles land in `src-tauri\target\release\bundle\`.
 
 Details, signing notes and troubleshooting live in the
 [getting-started guide](docs/getting-started.md).

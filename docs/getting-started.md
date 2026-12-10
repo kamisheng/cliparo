@@ -11,8 +11,9 @@ macOS permissions it needs, building it from source, and removing it completely.
 | Windows | 11 x64 — supported; see known limitations in the README |
 | Linux / Wayland | Not supported, by design |
 
-Cliparo is a tray app: it does not appear in the Dock or taskbar and does not
-take focus when the panel opens.
+Cliparo is a tray app: it does not appear in the Dock or taskbar. On macOS the
+panel never takes focus; on Windows it takes focus while open and returns it
+before pasting.
 
 ## Install from a release (macOS)
 
@@ -24,6 +25,13 @@ take focus when the panel opens.
 The current builds are **not notarized by Apple**. On first launch, macOS may
 block the app; open *System Settings → Privacy & Security*, scroll down and
 click **Open Anyway**, then confirm.
+
+## Install on Windows
+
+There is no Windows installer published yet — build from source (below) and run
+`npm run tauri build` to produce the `.msi` / `.exe` under
+`src-tauri/target/release/bundle/`. No extra permissions are needed on Windows;
+the global hook works out of the box.
 
 ## First-run permissions (macOS)
 

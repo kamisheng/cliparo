@@ -76,14 +76,23 @@ App 的焦點**。用方向鍵、數字鍵或即時搜尋選取一筆，放開�
 「系統設定 → 隱私權與安全性」）。少了這兩項，Cliparo 看不到 `⌘⇧V`；
 一般的複製貼上不受任何影響。
 
-**從原始碼建置：** 需要 [Node.js](https://nodejs.org/) 20+ 與 Rust stable；
-macOS 還需要 Xcode Command Line Tools。
+**從原始碼建置：** 需要 [Node.js](https://nodejs.org/) 20+ 與 Rust stable（以
+[rustup](https://rustup.rs/) 安裝）。
+
+- macOS：還需要 Xcode Command Line Tools（`xcode-select --install`）。
+- Windows：還需要 **Microsoft C++ 生成工具** —— 在 Visual Studio Installer 中勾選
+  「使用 C++ 的桌面開發」工作負載；WebView2 執行階段 Windows 11 已內建。
 
 ```bash
+git clone https://github.com/kamisheng/cliparo.git
+cd cliparo
 npm install
 npm run tauri dev      # 開發模式，熱重載
 npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
+
+首次編譯 Rust 相依套件耗時較長屬正常。Windows 的建置產物位於
+`src-tauri\target\release\bundle\`。
 
 簽章說明與排錯請見[快速開始文件](../../docs/getting-started.md)。
 
@@ -115,8 +124,7 @@ npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 
 ## 已知限制
 
-- Windows 端已可用：全域鍵盤鉤子（`WH_KEYBOARD_LL`）、面板與 `SendInput` 貼上注入
-  均已實作。檔案條目暫顯示副檔名而非系統圖示；提權（系統管理員）視窗無法接收合成貼上。
+- 檔案條目暫顯示副檔名而非系統圖示。
 - 不支援 Linux / Wayland：Wayland 安全模型下無法實作全域按鍵攔截。
 - Windows 提權視窗、部分安全輸入情境無法接收合成貼上。
 - 尚無圖形化設定介面，`max_items`、`expire_days`、`excluded_apps` 需透過

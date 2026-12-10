@@ -91,13 +91,23 @@ Privacidad y seguridad*). Sin ellos Cliparo no puede detectar `⌘⇧V`; copiar 
 pegar con normalidad no se ve afectado.
 
 **Compilar desde el código:** necesitas [Node.js](https://nodejs.org/) 20+ y Rust
-stable; en macOS también Xcode Command Line Tools.
+stable (vía [rustup](https://rustup.rs/)).
+
+- macOS: también Xcode Command Line Tools (`xcode-select --install`).
+- Windows: también las **Microsoft C++ Build Tools** — selecciona la carga de
+  trabajo «Desarrollo de escritorio con C++» en el Visual Studio Installer.
+  WebView2 viene preinstalado en Windows 11.
 
 ```bash
+git clone https://github.com/kamisheng/cliparo.git
+cd cliparo
 npm install
 npm run tauri dev      # desarrollo, con recarga en caliente
 npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
+
+La primera compilación tarda un poco porque compila las dependencias de Rust. Los
+paquetes de Windows se generan en `src-tauri\target\release\bundle\`.
 
 Los detalles de firma y la resolución de problemas están en la
 [guía de inicio](../../docs/getting-started.md).
@@ -132,10 +142,7 @@ informarse en privado según [SECURITY.md](../../SECURITY.md).
 
 ## Limitaciones conocidas
 
-- Windows es funcional: el gancho global de teclado (`WH_KEYBOARD_LL`), el panel
-  y la inyección de pegado con `SendInput` están implementados. Las fichas de
-  archivo muestran la extensión en lugar del icono del sistema, y las ventanas
-  elevadas (administrador) no reciben el pegado sintético.
+- Las fichas de archivo muestran la extensión en lugar del icono del sistema.
 - Linux / Wayland queda fuera de alcance: la intercepción global de teclas no es
   viable en el modelo de seguridad de Wayland.
 - Las ventanas elevadas de Windows y algunos contextos de entrada segura no

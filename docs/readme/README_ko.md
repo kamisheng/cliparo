@@ -81,14 +81,24 @@ Tauri 2, Rust, Svelte 5 로 만들었으며, 데이터는 절대 내 기기 밖�
 Cliparo 는 `⌘⇧V` 를 감지할 수 없지만, 일반 복사·붙여넣기에는 아무 영향이
 없습니다.
 
-**소스에서 빌드:** [Node.js](https://nodejs.org/) 20 이상과 Rust stable 이
-필요하며, macOS 에서는 Xcode Command Line Tools 도 필요합니다.
+**소스에서 빌드:** [Node.js](https://nodejs.org/) 20 이상과 Rust stable
+([rustup](https://rustup.rs/) 설치) 이 필요합니다.
+
+- macOS: Xcode Command Line Tools 도 필요합니다 (`xcode-select --install`).
+- Windows: **Microsoft C++ Build Tools** 도 필요합니다 —— Visual Studio Installer
+  에서 「C++를 사용한 데스크톱 개발」 워크로드를 선택하세요. WebView2 는
+  Windows 11 에 기본 포함되어 있습니다.
 
 ```bash
+git clone https://github.com/kamisheng/cliparo.git
+cd cliparo
 npm install
 npm run tauri dev      # 개발 모드, 핫 리로드
 npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
+
+첫 빌드는 Rust 의존성을 컴파일하므로 시간이 걸리는 것이 정상입니다. Windows 빌드
+결과물은 `src-tauri\target\release\bundle\` 에 생성됩니다.
 
 서명 관련 내용은 [시작하기 가이드](../../docs/getting-started.md) 를 참고하세요.
 
@@ -122,9 +132,7 @@ npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 
 ## 알려진 제한
 
-- Windows 지원: 전역 키 훅(`WH_KEYBOARD_LL`), 패널, `SendInput` 붙여넣기 주입이
-  구현되어 있습니다. 파일 타일은 시스템 아이콘 대신 확장자를 표시하며, 관리자
-  권한 창에는 합성 붙여넣기가 전달되지 않습니다.
+- 파일 타일은 시스템 아이콘 대신 확장자를 표시합니다.
 - Linux / Wayland 는 지원하지 않습니다. Wayland 보안 모델에서는 전역 키
   인터셉이 불가능합니다.
 - Windows 의 권한 상승 창과 일부 보안 입력 환경에서는 합성 붙여넣기가

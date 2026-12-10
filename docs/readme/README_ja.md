@@ -85,14 +85,24 @@ Tauri 2・Rust・Svelte 5 で構築。データは決してあなたのデバイ
 プライバシーとセキュリティ」内）。この権限がないと Cliparo は `⌘⇧V` を
 認識できませんが、通常のコピー＆ペーストには一切影響しません。
 
-**ソースからビルド：** [Node.js](https://nodejs.org/) 20 以上と Rust stable が
-必要です。macOS では Xcode Command Line Tools も必要です。
+**ソースからビルド：** [Node.js](https://nodejs.org/) 20 以上と Rust stable
+（[rustup](https://rustup.rs/) 経由）が必要です。
+
+- macOS：Xcode Command Line Tools も必要です（`xcode-select --install`）。
+- Windows：**Microsoft C++ Build Tools** も必要です —— Visual Studio Installer で
+  「C++ によるデスクトップ開発」ワークロードを選択してください。WebView2 は
+  Windows 11 に同梱されています。
 
 ```bash
+git clone https://github.com/kamisheng/cliparo.git
+cd cliparo
 npm install
 npm run tauri dev      # 開発モード（ホットリロード）
 npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 ```
+
+初回ビルドは Rust の依存関係をコンパイルするため時間がかかります。Windows の
+ビルド成果物は `src-tauri\target\release\bundle\` に出力されます。
 
 署名の詳細とトラブルシューティングは
 [スタートガイド](../../docs/getting-started.md) を参照してください。
@@ -127,9 +137,7 @@ Issue・ドキュメント改善・Pull Request を歓迎します。まず
 
 ## 既知の制限
 
-- Windows は利用可能：グローバルキーフック（`WH_KEYBOARD_LL`）・パネル・
-  `SendInput` による貼り付け注入を実装済みです。ファイルタイルはシステムアイコン
-  の代わりに拡張子を表示し、管理者権限のウィンドウには合成貼り付けが届きません。
+- ファイルタイルはシステムアイコンの代わりに拡張子を表示します。
 - Linux / Wayland は対象外：Wayland のセキュリティモデルではグローバルな
   キーインターセプトは実現できません。
 - Windows の昇格ウィンドウや一部のセキュア入力では合成ペーストを受け付け
