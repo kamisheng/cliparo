@@ -1,18 +1,20 @@
-# 参与贡献
+# Contributing
 
-感谢你愿意参与 Cliparo。提交 PR 前请先阅读以下约定。
+Thank you for contributing to Cliparo. Please read the following guidelines before opening a PR.
 
-## 范围
+<sub>**English** · [简体中文](CONTRIBUTING_zh.md)</sub>
 
-- 目标平台：macOS（当前可用）、Windows（全局键钩子尚未实现）。
-- **不接受 Linux / Wayland 支持**：全局键拦截在 Wayland 安全模型下不可行。
-- 不拦截普通 `Cmd/Ctrl+V`、不改「按住弹出 / 松手粘贴」的交互，这是项目的硬约束。
+## Scope
 
-## 开发环境
+- Target platforms: macOS and Windows (both available).
+- **No Linux / Wayland support**: global key interception is not feasible under Wayland's security model.
+- No intercepting plain `Cmd/Ctrl+V`, no changing the "hold to pop up / release to paste" interaction — these are hard constraints of the project.
 
-- macOS 14+（Apple Silicon）
+## Development environment
+
+- macOS 14+ (Apple Silicon)
 - Node.js 20+
-- Rust stable（`rustup` 安装）
+- Rust stable (installed via `rustup`)
 - Xcode Command Line Tools
 
 ```bash
@@ -20,34 +22,34 @@ npm install
 npm run tauri dev
 ```
 
-首次运行需在「系统设置 → 隐私与安全性」中授权 **辅助功能** 和 **输入监控**。
+The first run requires granting **Accessibility** and **Input Monitoring** in System Settings → Privacy & Security.
 
-## 提交前检查
+## Pre-commit checks
 
 ```bash
 npm run check                                  # Svelte / TypeScript
-cd src-tauri && cargo fmt --check              # 格式
+cd src-tauri && cargo fmt --check              # formatting
 cd src-tauri && cargo clippy --all-targets     # lint
 ```
 
-CI 会在 PR 上跑同样的检查（见 `.github/workflows/ci.yml`）。
+CI runs the same checks on PRs (see `.github/workflows/ci.yml`).
 
-## 签名说明（macOS）
+## Code signing (macOS)
 
-辅助功能 / 输入监控授权与签名绑定，因此开发模式下 [dev-run.sh](src-tauri/scripts/dev-run.sh) 会用 `Cliparo Dev` 自签证书签名二进制。该证书只存在于维护者本机：
+Accessibility / Input Monitoring authorization is bound to the code signature, so in development mode [dev-run.sh](src-tauri/scripts/dev-run.sh) signs the binary with the `Cliparo Dev` self-signed certificate. That certificate only exists on the maintainer's machine:
 
-- 没有证书时 `tauri dev` 仍可运行，但每次重编译可能需要重新授权；
-- 打包请使用 `APPLE_SIGNING_IDENTITY="-" npm run tauri build`（ad-hoc），或在 GitHub Actions 中通过 Secrets 注入正式签名。
+- Without the certificate, `tauri dev` still runs, but re-authorizing may be needed after every rebuild;
+- For packaging, use `APPLE_SIGNING_IDENTITY="-" npm run tauri build` (ad-hoc), or inject the real signing identity via Secrets in GitHub Actions.
 
-## 不要提交
+## Never commit
 
-- 任何证书（`.p12`）、描述文件（`.mobileprovision`）、公证密码、API Token
-- 本地数据库（`cliparo.db`）、构建产物（`target/`、`build/`）
-- 未经授权的字体、图标、截图或他人代码
+- Any certificate (`.p12`), provisioning profile (`.mobileprovision`), notarization password, or API token
+- Local database (`cliparo.db`), build artifacts (`target/`, `build/`)
+- Unlicensed fonts, icons, screenshots, or other people's code
 
-## PR 约定
+## PR guidelines
 
-1. 一个 PR 只做一件事，附带简短的变更说明与验证方式。
-2. 涉及原生输入、粘贴注入、数据库结构的改动，请说明对现有行为的影响。
-3. 提交信息建议使用 `feat:` / `fix:` / `docs:` / `chore:` 前缀。
-4. 提交即表示你同意以 [MIT License](LICENSE) 授权你的贡献。
+1. One PR does one thing, with a brief description of the change and how to verify it.
+2. For changes involving native input, paste injection, or the database schema, describe the impact on existing behavior.
+3. Commit messages should use a `feat:` / `fix:` / `docs:` / `chore:` prefix.
+4. Submitting a PR means you agree to license your contribution under the [MIT License](LICENSE).
