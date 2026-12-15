@@ -11,6 +11,14 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.2.2] - 2026-12-15
+
+### Added
+- Rubber-band bounce on the text big preview — scrolling past the top/bottom
+  edge, or when the content exactly fills the preview, pulls the text with an
+  Apple rubber-band curve and springs back on release; continuous scrolling is
+  supported.
+
 ## [v0.2.1] - 2026-12-10
 
 ### Added

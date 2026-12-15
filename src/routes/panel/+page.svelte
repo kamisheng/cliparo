@@ -68,6 +68,21 @@
   let awaitingPaste = $state(false);
   let bigImage = $state<string | null>(null);
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 文本大预览节点 */
+  let pvTextEl = $state<HTMLDivElement | undefined>();
+  /** 边界回弹的当前位移 */
+  let pvPull = $state(0);
+
+  /** 回弹状态机：静止 / 手指拉出中 / 弹回中 */
+  type PvMode = "rest" | "drag" | "spring";
+  let pvMode: PvMode = "rest";
+  /** 拉出的累计滚动量（未经橡皮筋曲线） */
+  let pvOverscroll = 0;
+  /** 位移速度，px/ms */
+  let pvVelocity = 0;
+  let pvRaf = 0;
+  let pvLastEdgeAt = 0;
+  let pvSpringLast = 0;
 
   const hovered = $derived(items.find((item) => item.id === hoverId) ?? null);
 
@@ -482,6 +497,7 @@
     select(index);
     hoverId = item.id;
     previewFailed = false;
+    resetPreviewGesture();
 
     if (item.kind === "image") {
       const cached = thumbs[item.id];
@@ -542,6 +558,7 @@
     cancelLeave();
     hoverId = null;
     bigImage = null;
+    resetPreviewGesture();
   }
 
   /** 离开方块/大块后延迟收起，留出鼠标移进大块的时间，避免中途闪一下消失。 */
@@ -613,6 +630,126 @@
     return item.text || item.preview;
   }
 
+  /** UIScrollView 的橡皮筋系数，越小越硬 */
+  const PV_RUBBER_C = 0.55;
+  /** 滚轮输入静默后开始回弹 */
+  const PV_RELEASE_GAP_MS = 45;
+  /** 回弹弹簧：ω=30rad/s、ζ=0.7，带一点过冲（纯临界阻尼会显得僵硬） */
+  const PV_SPRING_W = 30 / 1000;
+  const PV_SPRING_K = PV_SPRING_W * PV_SPRING_W;
+  const PV_SPRING_C = 2 * 0.7 * PV_SPRING_W;
+  /** 拉出的累计量上限：容器高的这个比例 */
+  const PV_RAW_RATIO = 0.3;
+  /** 收尾阈值：位移与速度都足够小就停下 */
+  const PV_SETTLE_PX = 0.3;
+  const PV_SETTLE_VELOCITY = 0.01;
+
+  /** Apple 的橡皮筋曲线：拉得越远越沉，渐近 dimension */
+  function rubberBand(overscroll: number, dimension: number) {
+    const distance = Math.abs(overscroll);
+    const offset = (1 - 1 / ((distance * PV_RUBBER_C) / dimension + 1)) * dimension;
+    return Math.sign(overscroll) * offset;
+  }
+
+  /** 由当前位移反推累计量，接着滚时位移不跳 */
+  function inverseRubberBand(offset: number, dimension: number) {
+    const distance = Math.min(Math.abs(offset), dimension - 1);
+    const overscroll = (dimension / PV_RUBBER_C) * (1 / (1 - distance / dimension) - 1);
+    return Math.sign(offset) * overscroll;
+  }
+
+  /** 清掉回弹状态 */
+  function resetPreviewPull() {
+    if (pvRaf) cancelAnimationFrame(pvRaf);
+    pvRaf = 0;
+    pvMode = "rest";
+    pvOverscroll = 0;
+    pvVelocity = 0;
+    pvPull = 0;
+  }
+
+  /** 换条目 / 收面板：连手势状态一起重置 */
+  function resetPreviewGesture() {
+    resetPreviewPull();
+    pvLastEdgeAt = 0;
+  }
+
+  function schedulePreviewFrame() {
+    if (!pvRaf) pvRaf = requestAnimationFrame(stepPreviewSpring);
+  }
+
+  /** 松手：带着当前速度进入回弹弹簧 */
+  function releasePreview(now: number) {
+    pvMode = "spring";
+    pvSpringLast = now;
+    schedulePreviewFrame();
+  }
+
+  /** 每帧推进：拉出中盯着滚轮事件，回弹中积分弹簧 */
+  function stepPreviewSpring(now: number) {
+    pvRaf = 0;
+
+    if (pvMode === "drag") {
+      if (now - pvLastEdgeAt > PV_RELEASE_GAP_MS) releasePreview(now);
+      else schedulePreviewFrame();
+      return;
+    }
+    if (pvMode !== "spring") return;
+
+    const dt = Math.min(32, now - pvSpringLast);
+    pvSpringLast = now;
+    pvVelocity += (-PV_SPRING_K * pvPull - PV_SPRING_C * pvVelocity) * dt;
+    const next = pvPull + pvVelocity * dt;
+    if (Math.abs(next) < PV_SETTLE_PX && Math.abs(pvVelocity) < PV_SETTLE_VELOCITY) {
+      resetPreviewPull();
+      return;
+    }
+    pvPull = next;
+    schedulePreviewFrame();
+  }
+
+  /** 文本预览的滚动：能滚就交给原生滚动，滚到头或内容填满时拉出回弹位移 */
+  function onPreviewWheel(event: WheelEvent) {
+    const el = pvTextEl;
+    if (!el || event.ctrlKey) return;
+    const delta =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY * 16 : event.deltaY;
+    if (delta === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+
+    const now = performance.now();
+    const interval = Math.max(now - pvLastEdgeAt, 8);
+
+    const overflow = el.scrollHeight - el.clientHeight;
+    const atTop = el.scrollTop <= 0;
+    const atBottom = Math.ceil(el.scrollTop) >= overflow;
+    const atEdge =
+      overflow <= 1 || (atTop && delta < 0) || (atBottom && delta > 0);
+    if (!atEdge) {
+      // 内容还能滚：交回原生滚动，正在拉的那一下先松掉
+      if (pvMode === "drag") releasePreview(now);
+      return;
+    }
+
+    event.preventDefault();
+
+    pvLastEdgeAt = now;
+
+    const dimension = el.clientHeight;
+    const raw =
+      (pvMode === "drag"
+        ? pvOverscroll
+        : inverseRubberBand(pvPull, dimension)) - delta;
+    // 累计量上限：避免连续下滑把文字整块拉出预览
+    const limit = dimension * PV_RAW_RATIO;
+    pvOverscroll = Math.max(-limit, Math.min(limit, raw));
+    pvMode = "drag";
+    const target = rubberBand(pvOverscroll, dimension);
+    const previous = pvPull;
+    pvPull = target;
+    pvVelocity = (target - previous) / interval;
+    schedulePreviewFrame();
+  }
+
   onMount(async () => {
     noiseTex = makeNoiseTexture();
     unlisteners.push(
@@ -671,6 +808,7 @@
     if (debounceTimer) clearTimeout(debounceTimer);
     if (focusTimer) clearTimeout(focusTimer);
     if (leaveTimer) clearTimeout(leaveTimer);
+    resetPreviewPull();
   });
 </script>
 
@@ -858,7 +996,14 @@
             </span>
           {/if}
         {:else}
-          <div class="preview-text">{previewText(hovered)}</div>
+          <div
+            class="preview-text"
+            bind:this={pvTextEl}
+            onwheel={onPreviewWheel}
+            style={pvPull
+              ? `transform:translate3d(0,${pvPull.toFixed(2)}px,0)`
+              : undefined}
+          >{previewText(hovered)}</div>
         {/if}
       </div>
     {/key}
@@ -1739,6 +1884,7 @@
     /* 鼠标放在放大预览上时，可以上下滚动看完整内容 */
     overflow-y: auto;
     overscroll-behavior: contain;
+    will-change: transform;
     color: rgba(247, 248, 252, 0.88);
     font-size: 13.5px;
     line-height: 1.6;
