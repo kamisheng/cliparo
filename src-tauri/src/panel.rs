@@ -127,7 +127,7 @@ pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
 
     #[cfg(not(target_os = "macos"))]
     {
-        // TODO: 加 WS_EX_NOACTIVATE
+        // Windows 面板要接收搜索输入，必须正常激活
         tauri::WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::App("panel".into()))
             .title("Cliparo")
             .inner_size(PANEL_WIDTH as f64, PANEL_HEIGHT as f64)

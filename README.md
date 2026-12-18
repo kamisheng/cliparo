@@ -143,10 +143,9 @@ please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Security issues follow
 
 ## Known limitations
 
-- Windows support is functional: the `WH_KEYBOARD_LL` hook, the panel and the
-  `SendInput` paste injection are implemented. File tiles show the extension
-  instead of the system icon, and elevated (administrator) windows cannot
-  receive the synthetic paste.
+- Windows support is functional: the `WH_KEYBOARD_LL` hook, the panel, file
+  icons and the `SendInput` paste injection are implemented. Elevated
+  (administrator) windows cannot receive the synthetic paste.
 - Linux / Wayland is out of scope: global key interception is not feasible
   under the Wayland security model.
 - Elevated Windows windows and some Secure Input contexts cannot receive the

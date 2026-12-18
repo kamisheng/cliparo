@@ -17,9 +17,10 @@ jobs:
         include:
           - platform: macos-latest
             args: --target aarch64-apple-darwin
-          # Windows 全局键钩子（WH_KEYBOARD_LL）实现后再启用：
-          # - platform: windows-latest
-          #   args: ""
+            targets: aarch64-apple-darwin
+          - platform: windows-latest
+            args: ""
+            targets: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +32,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: ${{ matrix.targets }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -47,6 +48,7 @@ jobs:
           releaseName: Cliparo ${{ github.ref_name }}
           releaseBody: |
             macOS：见下方 `.dmg`（Apple Silicon / arm64）。
+            Windows：见下方 `.msi` 与 `-setup.exe` 安装包（x64）。
             安装前请阅读 README 的「快速开始」与「已知限制」。
           releaseDraft: false
           prerelease: false

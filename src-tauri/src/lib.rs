@@ -43,6 +43,10 @@ fn hide_panel(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    // 重复启动时直接唤起已运行实例的面板，避免装两个全局键盘钩子
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        panel::request_show(app);
+    }));
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
     builder

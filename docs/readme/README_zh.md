@@ -124,7 +124,7 @@ npm run tauri build    # macOS: .app / .dmg · Windows: .msi / .exe
 
 ## 已知限制
 
-- 文件条目暂显示扩展名而非系统图标。
+- Windows 文件条目显示系统图标；复制后又被删除的文件回退为按扩展名取图标。
 - 不支持 Linux / Wayland：Wayland 安全模型下无法实现全局按键拦截。
 - Windows 提权窗口、部分安全输入场景无法接收合成粘贴。
 - 暂无图形化设置界面，`max_items`、`expire_days`、`excluded_apps` 需通过

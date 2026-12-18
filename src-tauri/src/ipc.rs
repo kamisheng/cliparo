@@ -234,7 +234,169 @@ fn file_icon_data_url(path: &str, size: u32) -> Option<String> {
     ))
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows：按路径取外壳图标索引，再从系统图像列表取 256px 大图标，转 PNG。
+/// Shell / GDI 调用都依赖线程上的 COM 初始化，统一放到独立线程里做完。
+#[cfg(target_os = "windows")]
+fn file_icon_data_url(path: &str, size: u32) -> Option<String> {
+    let path = path.to_string();
+    std::thread::spawn(move || windows_file_icon(&path, size))
+        .join()
+        .ok()
+        .flatten()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_file_icon(path: &str, size: u32) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+    use windows::Win32::UI::Shell::{
+        SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList,
+        SHIL_EXTRALARGE, SHIL_JUMBO,
+    };
+
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let exists = std::path::Path::new(path).exists();
+    let is_dir = std::path::Path::new(path).is_dir();
+    let mut attrs = if is_dir {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    let mut flags = SHGFI_SYSICONINDEX;
+    if !exists {
+        // 文件已被删除时按扩展名取图标，避免整条记录没有图标
+        flags |= SHGFI_USEFILEATTRIBUTES;
+        attrs = FILE_ATTRIBUTE_NORMAL;
+    }
+
+    let mut info = SHFILEINFOW::default();
+    let ok = unsafe {
+        SHGetFileInfoW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            attrs,
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+
+    let hicon = unsafe {
+        SHGetImageList::<IImageList>(SHIL_JUMBO as i32)
+            .or_else(|_| SHGetImageList::<IImageList>(SHIL_EXTRALARGE as i32))
+            .ok()
+            .and_then(|list| list.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok())
+    }?;
+
+    let png = unsafe { hicon_to_png(hicon, size) };
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(hicon);
+    }
+    let png = png?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        crate::storage::base64_encode(&png)
+    ))
+}
+
+/// 把 HICON 画进 32 位 DIB 取出像素，再缩放到目标边长并编码为 PNG。
+#[cfg(target_os = "windows")]
+unsafe fn hicon_to_png(
+    hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
+    size: u32,
+) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, GetIconInfo, ICONINFO};
+
+    const EDGE: u32 = 256;
+
+    let mut icon_info = ICONINFO::default();
+    GetIconInfo(hicon, &mut icon_info).ok()?;
+
+    let mut header = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: EDGE as i32,
+            // 负高度：自上而下存储，像素行顺序与 RGBA 一致
+            biHeight: -(EDGE as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let screen = GetDC(None);
+    let mem = CreateCompatibleDC(Some(screen));
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let bitmap = CreateDIBSection(Some(mem), &mut header, DIB_RGB_COLORS, &mut bits, None, 0);
+    if bitmap.is_err() || bits.is_null() {
+        let _ = DeleteObject(HGDIOBJ(icon_info.hbmColor.0));
+        let _ = DeleteObject(HGDIOBJ(icon_info.hbmMask.0));
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        return None;
+    }
+    let bitmap = bitmap.unwrap();
+    let old = SelectObject(mem, HGDIOBJ(bitmap.0));
+
+    let drawn = DrawIconEx(
+        mem,
+        0,
+        0,
+        hicon,
+        EDGE as i32,
+        EDGE as i32,
+        0,
+        None,
+        DI_NORMAL,
+    )
+    .is_ok();
+    SelectObject(mem, old);
+
+    let mut rgba = Vec::new();
+    if drawn {
+        let bgra = std::slice::from_raw_parts(bits as *const u8, (EDGE * EDGE * 4) as usize);
+        let mut has_alpha = false;
+        let mut pixels = Vec::with_capacity(bgra.len());
+        for px in bgra.chunks_exact(4) {
+            if px[3] != 0 {
+                has_alpha = true;
+            }
+            pixels.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        // 部分旧式图标没有 alpha 通道，按不透明处理
+        if !has_alpha {
+            for px in pixels.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+        rgba = pixels;
+    }
+
+    let _ = DeleteObject(HGDIOBJ(bitmap.0));
+    let _ = DeleteObject(HGDIOBJ(icon_info.hbmColor.0));
+    let _ = DeleteObject(HGDIOBJ(icon_info.hbmMask.0));
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, screen);
+
+    let image = image::RgbaImage::from_raw(EDGE, EDGE, rgba)?;
+    let target = size.clamp(32, 256);
+    let image = image::imageops::thumbnail(&image, target, target);
+    let mut out = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .ok()?;
+    Some(out)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn file_icon_data_url(_path: &str, _size: u32) -> Option<String> {
     None
 }

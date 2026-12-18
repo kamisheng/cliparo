@@ -11,6 +11,19 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.0] - 2026-12-18
+
+### Added
+- Windows: file icons — file entries show the Windows shell icon (system image
+  list, 256 px source, scaled to the tile) instead of a plain extension label;
+  files that no longer exist fall back to the icon registered for their
+  extension.
+- Windows: release installers — the release workflow now builds the Windows x64
+  packages (`.msi` and NSIS `-setup.exe`) alongside the macOS `.dmg`, and the
+  Windows bundle embeds the WebView2 bootstrapper.
+- Single instance — starting Cliparo again while it is running shows the panel
+  of the existing instance instead of registering a second global key hook.
+
 ## [v0.2.2] - 2026-12-15
 
 ### Added
