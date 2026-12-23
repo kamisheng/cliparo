@@ -290,7 +290,7 @@ fn windows_file_icon(path: &str, size: u32) -> Option<String> {
             .and_then(|list| list.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok())
     }?;
 
-    let png = unsafe { hicon_to_png(hicon, size) };
+    let png = hicon_to_png(hicon, size);
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(hicon);
     }
@@ -303,7 +303,7 @@ fn windows_file_icon(path: &str, size: u32) -> Option<String> {
 
 /// 把 HICON 画进 32 位 DIB 取出像素，再缩放到目标边长并编码为 PNG。
 #[cfg(target_os = "windows")]
-unsafe fn hicon_to_png(
+fn hicon_to_png(
     hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
     size: u32,
 ) -> Option<Vec<u8>> {
@@ -315,76 +315,80 @@ unsafe fn hicon_to_png(
 
     const EDGE: u32 = 256;
 
-    let mut icon_info = ICONINFO::default();
-    GetIconInfo(hicon, &mut icon_info).ok()?;
+    let rgba = unsafe {
+        let mut icon_info = ICONINFO::default();
+        GetIconInfo(hicon, &mut icon_info).ok()?;
 
-    let mut header = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: EDGE as i32,
-            // 负高度：自上而下存储，像素行顺序与 RGBA 一致
-            biHeight: -(EDGE as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: EDGE as i32,
+                // 负高度：自上而下存储，像素行顺序与 RGBA 一致
+                biHeight: -(EDGE as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    };
+        };
 
-    let screen = GetDC(None);
-    let mem = CreateCompatibleDC(Some(screen));
-    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-    let bitmap = CreateDIBSection(Some(mem), &mut header, DIB_RGB_COLORS, &mut bits, None, 0);
-    if bitmap.is_err() || bits.is_null() {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(Some(mem), &mut header, DIB_RGB_COLORS, &mut bits, None, 0);
+        if bitmap.is_err() || bits.is_null() {
+            let _ = DeleteObject(HGDIOBJ(icon_info.hbmColor.0));
+            let _ = DeleteObject(HGDIOBJ(icon_info.hbmMask.0));
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            return None;
+        }
+        let bitmap = bitmap.unwrap();
+        let old = SelectObject(mem, HGDIOBJ(bitmap.0));
+
+        let drawn = DrawIconEx(
+            mem,
+            0,
+            0,
+            hicon,
+            EDGE as i32,
+            EDGE as i32,
+            0,
+            None,
+            DI_NORMAL,
+        )
+        .is_ok();
+        SelectObject(mem, old);
+
+        let mut rgba = Vec::new();
+        if drawn {
+            let bgra = std::slice::from_raw_parts(bits as *const u8, (EDGE * EDGE * 4) as usize);
+            let mut has_alpha = false;
+            let mut pixels = Vec::with_capacity(bgra.len());
+            for px in bgra.chunks_exact(4) {
+                if px[3] != 0 {
+                    has_alpha = true;
+                }
+                pixels.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+            // 部分旧式图标没有 alpha 通道，按不透明处理
+            if !has_alpha {
+                for px in pixels.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+            rgba = pixels;
+        }
+
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
         let _ = DeleteObject(HGDIOBJ(icon_info.hbmColor.0));
         let _ = DeleteObject(HGDIOBJ(icon_info.hbmMask.0));
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
-        return None;
-    }
-    let bitmap = bitmap.unwrap();
-    let old = SelectObject(mem, HGDIOBJ(bitmap.0));
 
-    let drawn = DrawIconEx(
-        mem,
-        0,
-        0,
-        hicon,
-        EDGE as i32,
-        EDGE as i32,
-        0,
-        None,
-        DI_NORMAL,
-    )
-    .is_ok();
-    SelectObject(mem, old);
-
-    let mut rgba = Vec::new();
-    if drawn {
-        let bgra = std::slice::from_raw_parts(bits as *const u8, (EDGE * EDGE * 4) as usize);
-        let mut has_alpha = false;
-        let mut pixels = Vec::with_capacity(bgra.len());
-        for px in bgra.chunks_exact(4) {
-            if px[3] != 0 {
-                has_alpha = true;
-            }
-            pixels.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-        }
-        // 部分旧式图标没有 alpha 通道，按不透明处理
-        if !has_alpha {
-            for px in pixels.chunks_exact_mut(4) {
-                px[3] = 255;
-            }
-        }
-        rgba = pixels;
-    }
-
-    let _ = DeleteObject(HGDIOBJ(bitmap.0));
-    let _ = DeleteObject(HGDIOBJ(icon_info.hbmColor.0));
-    let _ = DeleteObject(HGDIOBJ(icon_info.hbmMask.0));
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
+        rgba
+    };
 
     let image = image::RgbaImage::from_raw(EDGE, EDGE, rgba)?;
     let target = size.clamp(32, 256);

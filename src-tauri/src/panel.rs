@@ -25,10 +25,10 @@ mod foreground {
     use std::sync::atomic::{AtomicIsize, Ordering};
 
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Threading::{GetCurrentThreadId, Sleep};
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, Sleep};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AttachThreadInput, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
-        IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+        SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
 
     static PREV: AtomicIsize = AtomicIsize::new(0);
