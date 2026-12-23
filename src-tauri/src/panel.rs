@@ -25,8 +25,10 @@ mod foreground {
     use std::sync::atomic::{AtomicIsize, Ordering};
 
     use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{GetCurrentThreadId, Sleep};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+        AttachThreadInput, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
+        IsIconic, IsWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
 
     static PREV: AtomicIsize = AtomicIsize::new(0);
@@ -47,16 +49,60 @@ mod foreground {
         PREV.store(hwnd as isize, Ordering::Relaxed);
     }
 
+    /// 把前台窗口还给打开面板前的应用。
+    ///
+    /// 直接调 `SetForegroundWindow` 会被系统的前台锁拒绝（调用方不是前台进程），
+    /// 面板一隐藏前台可能变成桌面，焦点就再也回不去了。
+    /// 这里先挂到当前前台窗口的输入队列上再设置，失败就多试几轮。
     pub fn restore() {
         let raw = PREV.swap(0, Ordering::Relaxed);
         if raw == 0 {
             return;
         }
         let hwnd = raw as HWND;
-        unsafe {
-            if IsWindow(hwnd) != 0 {
-                SetForegroundWindow(hwnd);
+        unsafe { force_foreground(hwnd) };
+    }
+
+    /// 把指定窗口拉到前台，并确认它真的成了前台窗口。
+    unsafe fn force_foreground(hwnd: HWND) {
+        if unsafe { IsWindow(hwnd) } == 0 {
+            return;
+        }
+
+        if unsafe { IsIconic(hwnd) } != 0 {
+            unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        }
+
+        for _ in 0..6 {
+            if unsafe { GetForegroundWindow() } == hwnd {
+                return;
             }
+
+            let cur_thread = unsafe { GetCurrentThreadId() };
+            let fg = unsafe { GetForegroundWindow() };
+            let mut fg_pid = 0u32;
+            let fg_thread = if fg.is_null() {
+                0
+            } else {
+                unsafe { GetWindowThreadProcessId(fg, &mut fg_pid) }
+            };
+
+            // 挂上前台线程的输入队列，Windows 才允许我们抢走前台
+            let attached = fg_thread != 0 && fg_thread != cur_thread;
+            if attached {
+                unsafe { AttachThreadInput(cur_thread, fg_thread, 1) };
+            }
+            unsafe { BringWindowToTop(hwnd) };
+            unsafe { SetForegroundWindow(hwnd) };
+            if attached {
+                unsafe { AttachThreadInput(cur_thread, fg_thread, 0) };
+            }
+
+            unsafe { Sleep(30) };
+        }
+
+        if unsafe { GetForegroundWindow() } != hwnd {
+            eprintln!("[cliparo] 焦点没能还给前台窗口");
         }
     }
 }
@@ -269,11 +315,33 @@ pub fn hide_panel(app: &AppHandle) {
     });
 }
 
-/// Windows：把焦点还给打开面板前的前台窗口。
-/// 粘贴前同步调用一次，确保随后的合成按键落到正确的窗口，而不是面板。
+/// Windows：同步收面板并归还焦点，返回前确认 hide 已在主线程执行完。
+///
+/// `hide_panel` 是排进主线程的异步操作，粘贴流程若不等它完成，
+/// 面板窗口还挂在前台时就把焦点“还”出去会被前台锁拒绝，
+/// 结果合成按键落回面板自己的搜索框。粘贴前必须用这个同步版本。
 #[cfg(target_os = "windows")]
-pub fn restore_foreground() {
-    foreground::restore();
+pub fn hide_and_wait(app: &AppHandle) {
+    use std::sync::mpsc;
+
+    crate::input::mark_panel_closed();
+    PENDING.store(false, Ordering::SeqCst);
+
+    let (tx, rx) = mpsc::channel::<()>();
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(PANEL_LABEL) {
+            if let Err(err) = window.hide() {
+                eprintln!("[cliparo] 面板隐藏失败: {err}");
+            }
+        }
+        foreground::restore();
+        let _ = tx.send(());
+    });
+
+    if rx.recv_timeout(Duration::from_millis(800)).is_err() {
+        eprintln!("[cliparo] 等待面板隐藏超时，继续粘贴");
+    }
 }
 
 /// 计算「窗口铺满显示器」的物理边界，以及内容舞台在窗口内的逻辑偏移。

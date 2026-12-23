@@ -18,15 +18,15 @@ pub const PASTE_MARKER: i64 = 0x434C_4950;
 const KEY_V: u16 = 0x09;
 
 pub fn paste_item(app: &AppHandle, item: &Item, payload: Option<&[u8]>) -> Result<(), String> {
-    // 先收面板：解码和写剪贴板可能耗时，也要把 key window 还给前台 App。
+    // 先收面板：解码和写剪贴板可能耗时，也要把 key window / 焦点还给前台 App。
+    // Windows 上必须等面板真正隐藏、焦点真的还回去，否则合成的 Ctrl+V 会落回面板。
+    #[cfg(target_os = "windows")]
+    crate::panel::hide_and_wait(app);
+    #[cfg(not(target_os = "windows"))]
     crate::panel::hide_panel(app);
 
     let ctx = ClipboardContext::new().map_err(|err| format!("剪贴板不可用: {err}"))?;
     write_clipboard(&ctx, item, payload).map_err(|err| format!("写入剪贴板失败: {err}"))?;
-
-    // 面板在 Windows 上是激活窗口，先把焦点还给原来的 App，合成按键才会落到它身上
-    #[cfg(target_os = "windows")]
-    crate::panel::restore_foreground();
 
     std::thread::sleep(std::time::Duration::from_millis(120));
 

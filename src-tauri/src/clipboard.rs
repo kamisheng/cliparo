@@ -304,6 +304,10 @@ fn frontmost_app() -> (Option<String>, Option<String>) {
         if pid == 0 {
             return (None, None);
         }
+        // 自己的面板在前台时不记录来源，避免来源归属错误、误触排除名单
+        if pid == std::process::id() {
+            return (None, None);
+        }
 
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {

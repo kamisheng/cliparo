@@ -11,6 +11,17 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.1-beta.1] - 2026-12-23
+
+### Fixed
+- Windows: focus restore before pasting — the panel is now hidden synchronously
+  and the previously active window is brought back to the foreground before
+  the synthetic `Ctrl+V` is sent, so the paste no longer lands in the panel's
+  own search box. Foreground restore now attaches to the foreground thread's
+  input queue and retries, which gets around the Windows foreground lock.
+- Windows: the clipboard watcher no longer attributes clipboard changes to
+  Cliparo when its own panel is the foreground window.
+
 ## [v0.3.0] - 2026-12-18
 
 ### Added
