@@ -19,7 +19,8 @@ jobs:
             args: --target aarch64-apple-darwin
             targets: aarch64-apple-darwin
           - platform: windows-latest
-            args: ""
+            # WiX 的 MSI 不接受预发布后缀，预发布版本只出 NSIS 安装包
+            args: ${{ contains(github.ref_name, '-') && '--bundles nsis' || '' }}
             targets: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.platform }}
     steps:
@@ -48,8 +49,8 @@ jobs:
           releaseName: Cliparo ${{ github.ref_name }}
           releaseBody: |
             macOS：见下方 `.dmg`（Apple Silicon / arm64）。
-            Windows：见下方 `.msi` 与 `-setup.exe` 安装包（x64）。
+            Windows：见下方 `.msi`（正式版）与 `-setup.exe` 安装包（x64）。
             安装前请阅读 README 的「快速开始」与「已知限制」。
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: ${{ matrix.args }}

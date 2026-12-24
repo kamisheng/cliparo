@@ -22,6 +22,11 @@ suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 - Windows: the clipboard watcher no longer attributes clipboard changes to
   Cliparo when its own panel is the foreground window.
 
+### Build
+- Release: pre-release versions carry a suffix that WiX MSI does not accept, so
+  Windows builds only the NSIS installer for pre-releases, and the release is
+  marked as prerelease.
+
 ## [v0.3.0] - 2026-12-18
 
 ### Added
