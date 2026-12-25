@@ -73,6 +73,7 @@ pub async fn get_items(
 /// 前端选中变化时上报，后端在“松开 Cmd”时直接用这个 id，不依赖面板存活。
 #[tauri::command]
 pub fn set_selection(state: State<'_, AppState>, item_id: i64) {
+    eprintln!("[cliparo] set_selection: item_id={item_id}");
     state.selected_id.store(item_id, Ordering::Relaxed);
 }
 

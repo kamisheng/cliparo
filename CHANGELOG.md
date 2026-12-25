@@ -11,6 +11,14 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.1-beta.3] - 2026-12-25
+
+### Fixed
+- Windows: releasing the hotkey did nothing — when the panel's selection has not
+  been reported to the backend yet, paste now falls back to the newest item
+  (the panel's default selection); selection reporting is also logged to help
+  tracing.
+
 ## [v0.3.1-beta.2] - 2026-12-25
 
 ### Fixed

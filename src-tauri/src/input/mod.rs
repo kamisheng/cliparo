@@ -131,7 +131,16 @@ fn run_paste(app: &AppHandle) {
     let _ = app.emit("clip://confirm-paste", serde_json::json!({}));
 
     let state = app.state::<crate::AppState>();
-    let id = state.selected_id.load(Ordering::Relaxed);
+    let mut id = state.selected_id.load(Ordering::Relaxed);
+    if id <= 0 {
+        // 前端还没来得及上报选中（或上报丢了）：回落到面板默认选中的最新一条
+        id = state
+            .db
+            .list("", 1)
+            .ok()
+            .and_then(|list| list.first().map(|item| item.id))
+            .unwrap_or(0);
+    }
     eprintln!("[cliparo] 执行粘贴: selected_id={id}");
     if id > 0 {
         match state.db.get_with_payload(id) {
