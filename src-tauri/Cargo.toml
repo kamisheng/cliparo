@@ -1,6 +1,6 @@
 [package]
 name = "cliparo"
-version = "0.3.1-beta.4"
+version = "0.3.1-beta.5"
 description = "Cliparo - 跨平台剪贴板历史管理器"
 authors = ["kamisheng"]
 license = "MIT"

@@ -11,6 +11,13 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.1-beta.5] - 2026-12-25
+
+### Diagnostics
+- Windows: add event logging to the keyboard hook and the release watchdog
+  (full key-event trace plus watchdog start/exit/confirm) to track down the
+  occasional lost key-release seen in the VM. No functional change.
+
 ## [v0.3.1-beta.4] - 2026-12-25
 
 ### Fixed
