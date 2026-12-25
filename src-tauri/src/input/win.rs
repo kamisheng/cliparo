@@ -102,28 +102,6 @@ unsafe extern "system" fn ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
 
     let tx = TX.lock().ok().and_then(|guard| guard.clone());
 
-    // 诊断：热键相关的按键事件全量记录，便于定位松手丢失
-    if matches!(
-        vk,
-        VK_V | VK_CONTROL
-            | VK_LCONTROL
-            | VK_RCONTROL
-            | VK_SHIFT
-            | VK_LSHIFT
-            | VK_RSHIFT
-            | VK_ESCAPE
-    ) {
-        if let Some(tx) = &tx {
-            let _ = tx.send(InputEvent::Log(format!(
-                "hook: vk={vk:#x} down={down} up={up} mods={:#x} combo={} vdown={} open={}",
-                MODS.load(Ordering::Relaxed),
-                super::COMBO_ACTIVE.load(Ordering::Relaxed),
-                super::V_DOWN.load(Ordering::Relaxed),
-                super::PANEL_OPEN.load(Ordering::Relaxed),
-            )));
-        }
-    }
-
     // 未触发时只认 Ctrl+Shift+V 的 keydown，其余放行
     if !super::COMBO_ACTIVE.load(Ordering::Relaxed) {
         if down && vk == VK_V && ctrl_down && shift_down {
@@ -227,10 +205,8 @@ fn combo_released() -> bool {
 pub fn start_release_watchdog(tx: Sender<InputEvent>) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::Relaxed) {
-        let _ = tx.send(InputEvent::Log("watchdog: still running, skip".into()));
         return;
     }
-    let _ = tx.send(InputEvent::Log("watchdog: started".into()));
 
     std::thread::spawn(move || {
         // 先确认看到过按键按下，避免开面板的瞬间就被判成「已松开」
@@ -248,14 +224,10 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
         }
 
         if saw_down {
-            let _ = tx.send(InputEvent::Log(
-                "watchdog: saw v down, waiting release".into(),
-            ));
             let deadline = Instant::now() + Duration::from_secs(120);
             while Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(40));
                 if !super::PANEL_OPEN.load(Ordering::Relaxed) {
-                    let _ = tx.send(InputEvent::Log("watchdog: panel closed, exit".into()));
                     break;
                 }
                 if !combo_released() {
@@ -266,14 +238,11 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
                 if !combo_released() {
                     continue;
                 }
-                let _ = tx.send(InputEvent::Log("watchdog: released, confirm".into()));
                 if super::PANEL_OPEN.swap(false, Ordering::Relaxed) {
                     let _ = tx.send(InputEvent::ConfirmPaste);
                 }
                 break;
             }
-        } else {
-            let _ = tx.send(InputEvent::Log("watchdog: never saw v down, exit".into()));
         }
 
         RUNNING.store(false, Ordering::Relaxed);

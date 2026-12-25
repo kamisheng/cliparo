@@ -11,6 +11,16 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.1] - 2026-12-25
+
+### Fixed
+- Windows: rolls up all fixes from v0.3.1-beta.1 through beta.5 — focus
+  restoration before paste, panel not closing under hotkey auto-repeat,
+  fallback when the selection was not reported before release, and search-box
+  pollution from the repeated trigger combo; the beta.5 diagnostics were
+  removed. Verified in a VM: long press, short press, arrow selection, hover
+  selection, focus restoration and clipboard de-duplication all work.
+
 ## [v0.3.1-beta.5] - 2026-12-25
 
 ### Diagnostics
