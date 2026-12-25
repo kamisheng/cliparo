@@ -5,13 +5,18 @@
 //! 按住 Ctrl+Shift 在面板里打字会带着修饰键。
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT, VK_SHIFT, VK_V,
+    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LSHIFT, VK_RCONTROL, VK_RSHIFT,
+    VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, MSG, SetWindowsHookExW,
@@ -43,6 +48,9 @@ pub fn start(app: AppHandle) {
         *TX.lock().unwrap() = Some(tx);
 
         unsafe {
+            // LL 钩子回调要求响应及时；提高线程优先级，降低被系统超时旁路的概率
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+
             // LL 钩子不需要 DLL 句柄；回调跑在本线程的消息循环里
             let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_proc), std::ptr::null_mut(), 0);
             if hook.is_null() {
@@ -172,4 +180,71 @@ fn modifier_bit(vk: u16) -> Option<u32> {
         VK_SHIFT => Some(BIT_LSHIFT | BIT_RSHIFT),
         _ => None,
     }
+}
+
+fn key_down(vk: u16) -> bool {
+    unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }
+}
+
+/// 组合键（V/Ctrl/Shift）是否已经全部松开。
+/// 只看系统按键状态：钩子被系统旁路时收不到 keyup，这里也能判断出松手。
+fn combo_released() -> bool {
+    !key_down(VK_V)
+        && !key_down(VK_CONTROL)
+        && !key_down(VK_LCONTROL)
+        && !key_down(VK_RCONTROL)
+        && !key_down(VK_SHIFT)
+        && !key_down(VK_LSHIFT)
+        && !key_down(VK_RSHIFT)
+}
+
+/// 面板打开后盯住系统按键状态：LL 钩子偶尔会被系统超时旁路，
+/// 松开时的 keyup 到不了回调，面板就停在打开状态、也不会粘贴。
+/// 这里轮询到组合键完全松开后补发一次确认；正常路径由钩子先确认，
+/// PANEL_OPEN 的 swap 保证两边只有一边生效。
+pub fn start_release_watchdog(tx: Sender<InputEvent>) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+
+    std::thread::spawn(move || {
+        // 先确认看到过按键按下，避免开面板的瞬间就被判成「已松开」
+        let mut saw_down = false;
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(40));
+            if !super::PANEL_OPEN.load(Ordering::Relaxed) {
+                RUNNING.store(false, Ordering::Relaxed);
+                return;
+            }
+            if key_down(VK_V) {
+                saw_down = true;
+                break;
+            }
+        }
+
+        if saw_down {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(40));
+                if !super::PANEL_OPEN.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !combo_released() {
+                    continue;
+                }
+                // 连续两次都松开才算数，避免搜索框里打字时的抖动
+                std::thread::sleep(Duration::from_millis(80));
+                if !combo_released() {
+                    continue;
+                }
+                if super::PANEL_OPEN.swap(false, Ordering::Relaxed) {
+                    let _ = tx.send(InputEvent::ConfirmPaste);
+                }
+                break;
+            }
+        }
+
+        RUNNING.store(false, Ordering::Relaxed);
+    });
 }

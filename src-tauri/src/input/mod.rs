@@ -65,6 +65,9 @@ fn worker_loop(app: AppHandle, rx: Receiver<InputEvent>, tx: Sender<InputEvent>)
                 PENDING_CONFIRM.store(false, Ordering::Relaxed);
                 // 新一轮面板：清掉上一轮可能残留的待加载计数（前端页面重载/中断时不会归零）
                 crate::ipc::reset_pending_file_loads();
+                // 钩子被系统超时旁路时收不到松手的 keyup，靠轮询系统按键状态兜底
+                #[cfg(target_os = "windows")]
+                win::start_release_watchdog(tx.clone());
                 // 只定位 + 通知前端刷新，前端渲染完成后回调 reveal_panel 才真正显示
                 crate::panel::request_show(&app);
             }

@@ -11,6 +11,16 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.1-beta.2] - 2026-12-25
+
+### Fixed
+- Windows: holding the hotkey for more than a second left the panel open without
+  pasting — key auto-repeat while held makes the system bypass the LL hook, so
+  the release keyup never reaches the callback. The panel now has a background
+  watchdog that polls the system key state and confirms the paste once the combo
+  is released; the hook thread also runs at higher priority to reduce the chance
+  of being bypassed.
+
 ## [v0.3.1-beta.1] - 2026-12-23
 
 ### Fixed
