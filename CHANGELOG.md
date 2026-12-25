@@ -11,6 +11,16 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.3.1-beta.4] - 2026-12-25
+
+### Fixed
+- Windows: while the hotkey is held, keyboard auto-repeat can bypass the global
+  hook and land on the panel, where WebView treats the repeated `Ctrl+Shift+V`
+  as paste and fills the search box with copied clipboard text over and over (so
+  the query matches nothing and the reported selection drops to zero). The panel
+  frontend now swallows the trigger combo, keeping the search box clean while the
+  hotkey is held.
+
 ## [v0.3.1-beta.3] - 2026-12-25
 
 ### Fixed

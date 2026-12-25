@@ -452,6 +452,17 @@
       return;
     }
 
+    // 按住热键时系统自动重复可能绕过全局钩子直接落到面板，吞掉触发组合键，
+    // 避免 WebView 把它当成粘贴写进搜索框
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      event.shiftKey &&
+      event.key.toLowerCase() === "v"
+    ) {
+      event.preventDefault();
+      return;
+    }
+
     const meta = event.metaKey || event.ctrlKey || event.altKey;
 
     switch (event.key) {
