@@ -44,14 +44,13 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$TAURI_SIGNING_PRIVATE_KEY"
-          args=()
+          args=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
           if [[ "$RUNNER_OS" == macOS ]]; then
             export APPLE_SIGNING_IDENTITY=-
           elif [[ "$GITHUB_REF_NAME" == *-* ]]; then
             args+=(--bundles nsis)
           fi
-          node node_modules/@tauri-apps/cli/tauri.js bundle --ci --target ${{ matrix.target }} \
-            --config '{"bundle":{"createUpdaterArtifacts":true}}' "${args[@]}"
+          node node_modules/@tauri-apps/cli/tauri.js bundle --ci --target ${{ matrix.target }} "${args[@]}"
 
       - name: Verify the app inside the disk image
         if: runner.os == 'macOS'
@@ -120,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          args=()
+          args=(--verify-tag --draft --title "Cliparo $tag" --notes-file notes.md)
           if [[ "$tag" == *-* ]]; then args+=(--prerelease); fi
           {
             echo 'macOS (Apple Silicon) 请下载 `.dmg`，Windows x64 请选择 `-setup.exe` 或正式版的 `.msi`。'
@@ -130,7 +129,7 @@ jobs:
             echo
             awk -v tag="[$tag]" '/^## /{if (found) exit; found=$2==tag; next} found' CHANGELOG.md
           } > notes.md
-          gh release create "$tag" artifacts/* --verify-tag --draft --title "Cliparo $tag" --notes-file notes.md "${args[@]}"
+          gh release create "$tag" artifacts/* "${args[@]}"
           gh release download "$tag" --dir downloaded
           diff -qr artifacts downloaded
           gh release edit "$tag" --draft=false
