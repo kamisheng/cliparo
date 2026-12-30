@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager, State};
 
 use crate::AppState;
-use crate::storage::Item;
+use crate::storage::Card;
 
 /// 正在读取/解码的文件数量。
 /// >0 时输入层会忽略「松手确认」，让面板常驻着把进度条走完，而不是一松手就收起。
@@ -63,11 +63,19 @@ pub async fn get_items(
     state: State<'_, AppState>,
     query: Option<String>,
     limit: Option<u32>,
-) -> Result<Vec<Item>, String> {
+) -> Result<Vec<Card>, String> {
     state
         .db
-        .list(query.as_deref().unwrap_or(""), limit.unwrap_or(200))
+        .list(query.as_deref().unwrap_or(""), limit.unwrap_or(10))
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_item_text(
+    state: State<'_, AppState>,
+    item_id: i64,
+) -> Result<Option<String>, String> {
+    state.db.text(item_id).map_err(|err| err.to_string())
 }
 
 #[derive(Clone, Copy, Default)]

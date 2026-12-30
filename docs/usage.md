@@ -39,8 +39,9 @@ only `Esc` is accepted (it cancels the pending paste).
 
 ## Search
 
-- Search is powered by SQLite FTS5 with Unicode tokenization; results update
-  as you type (120 ms debounce).
+- Type a word prefix, a Chinese phrase, punctuation or a path. The grid shows
+  up to ten results and highlights matches. It refreshes after an 80 ms pause.
+  Pressing `Enter` immediately waits for the new results before pasting.
 - Searching filters the grid; clearing the query restores the full history.
 - Pinned items always appear first.
 
@@ -67,17 +68,26 @@ Hover an item and click the pin button to toggle **pinned**. Pinned items:
 - Always sort to the top of the list (and of search results).
 - Are never removed by automatic cleanup.
 
+## Updates
+
+Installed copies check GitHub for stable releases at startup and every 15
+minutes. The tray menu offers a manual check and an automatic check toggle.
+When the update button appears next to the theme switch, click it to download
+and install. Cliparo checks the package signature and version before replacing
+the application. History and preferences stay in place. If a download fails,
+click the retry button. You can close the panel while the download runs.
+
 ## Settings
 
-There is no settings UI yet. Defaults live in the `settings` table of the
-database at
-`~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`:
+The `settings` table stores preferences in the local database.
+On macOS the path is `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db`.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `max_items` | `500` | Maximum number of unpinned items kept (hard cap 100 000) |
 | `expire_days` | `90` | Delete unpinned items older than this many days (`0` disables) |
 | `excluded_apps` | `["1Password", "Keychain Access"]` | JSON array of app names whose copied content is never stored |
+| `auto_update_checks` | `true` | Check stable releases periodically. Use the tray menu to change this. |
 
 Example — raise the history limit to 2 000 items:
 
@@ -94,4 +104,4 @@ Quit Cliparo before editing the database, e.g. with
 - Content copied from apps in `excluded_apps` never touches the database.
 - When a password field or any Secure Input context is active, Cliparo stays
   completely silent: no panel, no interception, normal paste unaffected.
-- The app makes no network requests and contains no telemetry.
+- Update requests send no clipboard contents. Cliparo has no telemetry.

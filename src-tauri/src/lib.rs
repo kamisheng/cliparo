@@ -4,6 +4,7 @@ mod ipc;
 mod panel;
 mod paste;
 mod storage;
+mod updater;
 
 use std::sync::Mutex;
 
@@ -50,13 +51,17 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
     builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            updater::get_update_status,
+            updater::install_update,
             ping,
             show_panel,
             reveal_panel,
             hide_panel,
             panel::glass::sync_panel_glass,
             ipc::get_items,
+            ipc::get_item_text,
             ipc::get_item_image,
             ipc::get_file_icon,
             ipc::get_file_image,
@@ -105,7 +110,9 @@ pub fn run() {
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示面板", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Cliparo", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show])?;
+    updater::setup(app, &menu)?;
+    menu.append(&quit)?;
 
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
 
@@ -119,6 +126,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "show" => {
                 panel::request_show(app);
             }
+            "updates" => updater::check(app, true),
+            "auto-updates" => updater::toggle(app),
             "quit" => app.exit(0),
             _ => {}
         })

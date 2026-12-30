@@ -33,6 +33,15 @@ Download the x64 `-setup.exe` or `.msi` from the
 Run one installer, then launch Cliparo. Test `Ctrl+Shift+V` in a regular
 window. Windows blocks automatic paste into elevated applications.
 
+## Upgrading
+
+For v0.4.0 and earlier, quit Cliparo and install the latest stable release
+once. On Windows use the same installer type as before. Starting with v0.5.0,
+click the update button beside the theme switch when a newer stable version
+is available. Cliparo verifies the download before replacing the app and
+restarting. Your history and preferences remain in place. On macOS, launch
+from Applications and check permissions again if the shortcut stops working.
+
 ## First-run permissions (macOS)
 
 Cliparo needs two permissions to see `⌘⇧V` globally. You will be prompted on

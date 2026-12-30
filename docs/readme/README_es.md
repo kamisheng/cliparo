@@ -54,8 +54,8 @@ los campos de contraseña siguen funcionando igual y nada se sube a ningún siti
    SQLite (FTS5).
 3. **Sueltas.** Cliparo restaura el elemento en sus formatos originales —texto,
    HTML, RTF, imagen o archivos— y lo pega con una pulsación sintética.
-4. **Todo es local.** El historial vive en una base de datos SQLite dentro de tu
-   carpeta personal. Sin peticiones de red y sin telemetría.
+4. **Historial local.** El historial se guarda en una base de datos SQLite en tu
+   carpeta personal. Las actualizaciones no envían el contenido del portapapeles.
 
 ## Características
 
@@ -71,8 +71,12 @@ los campos de contraseña siguen funcionando igual y nada se sube a ningún siti
   actualizan mientras escribes.
 - **Fijar elementos** — lo que uses a diario se queda arriba de la lista.
 - **Privado por defecto** — el contenido copiado desde `1Password` y
-  `Keychain Access` nunca se guarda. Sin red, sin telemetría, sin comprobaciones
-  de actualización.
+  `Keychain Access` se excluye de forma predeterminada.
+- **Actualizaciones firmadas** — a partir de la v0.5.0 verás un botón junto al
+  selector de tema cuando haya una nueva versión estable. Al pulsarlo, Cliparo
+  descarga el paquete, verifica la firma y la versión, se actualiza y se reinicia
+  sin perder el historial ni los ajustes. Si usas la v0.4.0 o una anterior,
+  instala la versión nueva manualmente una vez.
 - **Limpieza automática** — conserva los 500 elementos más recientes durante 90
   días (los fijados nunca se limpian).
 
@@ -119,7 +123,10 @@ Los detalles de firma y la resolución de problemas están en la
   - Windows: `%APPDATA%\com.kamisheng.cliparo\cliparo.db`
 - La base de datos es **SQLite sin cifrar** en esta fase. Para borrar el
   historial por completo, cierra Cliparo y elimina ese archivo.
-- Sin peticiones de red, sin telemetría y sin informes de fallos.
+- La aplicación instalada consulta GitHub al iniciarse y cada 15 minutos.
+  Puedes desactivar la comprobación automática en la barra de menús o en la
+  bandeja del sistema. Solo se descarga el paquete al pulsar el botón de
+  actualización. Sin telemetría ni informes de fallos.
 - En contextos seguros (campos de contraseña) Cliparo no abre el panel ni
   inyecta teclas: pegar con normalidad sigue igual.
 

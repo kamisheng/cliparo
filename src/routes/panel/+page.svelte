@@ -5,18 +5,15 @@
 
   import { COLS, GAP, TILE, panelLayout, previewPosition } from "./geometry.js";
   import ThemeSwitch from "./ThemeSwitch.svelte";
+  import UpdateButton from "./UpdateButton.svelte";
   import { BLEED, REST, liquidCards, type Lens } from "./liquid";
 
   type Item = {
     id: number;
     kind: string;
-    text: string;
+    text: string | null;
     preview: string;
-    sourceApp: string | null;
-    sourceBundle: string | null;
     createdAt: number;
-    lastUsedAt: number | null;
-    useCount: number;
     pinned: boolean;
   };
 
@@ -50,6 +47,12 @@
   const liquid = $derived((isWindows || material === "glass") && !reducedTransparency);
   let items = $state<Item[]>([]);
   let query = $state("");
+  let resultsQuery = $state("");
+  let searching = $state(false);
+  let searchFailed = $state(false);
+  let hasMore = $state(false);
+  let composing = false;
+  let confirmAfterSearch = false;
   let selected = $state(0);
   let searchEl = $state<HTMLInputElement | undefined>();
   /** 内容舞台 */
@@ -95,7 +98,7 @@
   let pendingFileLoads = $state(0);
   /** 后端已收到松手但缩略图还没加载完 */
   let awaitingPaste = $state(false);
-  let bigImage = $state<string | null>(null);
+  let fullText = $state<string | null>(null);
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   /** 文本大预览节点 */
@@ -115,6 +118,8 @@
   let pvSpringLast = 0;
 
   const hovered = $derived(items.find((item) => item.id === hoverId) ?? null);
+  const bigImage = $derived(hovered?.kind === "image" ? thumbs[hovered.id]
+    : hovered && hasImagePreview(hovered) ? fileImages[filePath(hovered)] : null);
 
   /** 还没加载完的缩略图进度条目 */
   const activeProgress = $derived(
@@ -122,6 +127,7 @@
   );
   /** 只有「松手后等大文件加载完再粘贴」时才锁面板、显示居中进度条 */
   const overlayOn = $derived(awaitingPaste);
+  const ready = $derived(shown && !loading && !searching && !overlayOn);
   /** 遮罩里的总进度 */
   const overlayProgress = $derived.by(() => {
     let loaded = 0;
@@ -275,49 +281,66 @@
   }
 
   async function load(q: string, preserveId?: number) {
+    if (!shown || overlayOn || composing) return;
     const seq = ++loadSeq;
     try {
-      const next = await invoke<Item[]>("get_items", {
+      const matches = await invoke<Item[]>("get_items", {
         query: q,
-        limit: MAX_ITEMS,
+        limit: q.trim() ? MAX_ITEMS + 1 : MAX_ITEMS,
       });
       if (seq !== loadSeq) return;
+      const next = matches.slice(0, MAX_ITEMS);
       const pointerIndex = items.findIndex((item) => item.id === pointedItemId);
       const moved = pointerIndex >= 0 && next[pointerIndex]?.id !== pointedItemId;
       if (moved || (hoverId != null && !next.some((item) => item.id === hoverId))) {
         onLeave();
       }
+      resultsQuery = q.trim();
+      hasMore = matches.length > MAX_ITEMS;
+      searchFailed = false;
       items = next;
-
-      let index = 0;
-      if (preserveId != null) {
-        const found = next.findIndex((item) => item.id === preserveId);
-        if (found >= 0) index = found;
-      }
-      selected = next.length ? Math.min(index, next.length - 1) : 0;
-      reportSelection();
-      void loadThumbs(next);
-      void loadFileAssets(next);
+      selected = Math.max(0, next.findIndex((item) => item.id === preserveId));
     } catch (err) {
+      if (seq !== loadSeq) return;
       console.error("加载历史失败", err);
+      onLeave();
+      items = [];
+      selected = 0;
+      hasMore = false;
+      searchFailed = true;
     }
+    loading = false;
+    searching = false;
+    reportSelection();
+    if (confirmAfterSearch) {
+      confirmAfterSearch = false;
+      if (items[selected]) {
+        void paste(items[selected]);
+        return;
+      }
+    }
+    void loadThumbs(items);
+    void loadFileAssets(items);
   }
 
-  /** 图片条目按需拉取缩略图，并发请求，避免一张张排队等。 */
+  const thumbLoads = new Set<number>();
+
+  /** 同一张图片的卡片和悬停预览共享一次解码。 */
   async function loadThumbs(list: Item[]) {
     await Promise.all(
-      list.map(async (item) => {
-        if (item.kind !== "image" || thumbs[item.id]) return;
+      list.map(async ({ id, kind }) => {
+        if (kind !== "image" || thumbs[id] || thumbLoads.has(id)) return;
+        thumbLoads.add(id);
         try {
-          const url = await invoke<string | null>("get_item_image", {
-            itemId: item.id,
-            size: 512,
-          });
-          if (url) thumbs[item.id] = url;
-          else thumbMiss[item.id] = true;
+          const url = await invoke<string | null>("get_item_image", { itemId: id, size: 512 });
+          if (!shown || !items.some((item) => item.id === id)) return;
+          if (url) thumbs[id] = url;
+          else thumbMiss[id] = true;
         } catch (err) {
           console.error("加载缩略图失败", err);
-          thumbMiss[item.id] = true;
+          if (shown && items.some((item) => item.id === id)) thumbMiss[id] = true;
+        } finally {
+          thumbLoads.delete(id);
         }
       }),
     );
@@ -340,6 +363,7 @@
         if (isImageFile(item)) {
           if (fileImages[path]) return;
           const url = await loadFileImageOnce(path);
+          if (!shown || !items.includes(item)) return;
           if (url) {
             fileImages[path] = url;
             return;
@@ -352,7 +376,7 @@
             path,
             size: 128,
           });
-          if (url) fileIcons[path] = url;
+          if (url && shown && items.includes(item)) fileIcons[path] = url;
         } catch (err) {
           console.error("加载文件图标失败", err);
         }
@@ -423,7 +447,7 @@
   }
 
   function filePaths(item: Item): string[] {
-    return item.text
+    return (item.text ?? "")
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
@@ -485,7 +509,7 @@
 
   function reportSelection() {
     // 滚轮选中的条目可以和鼠标下的卡片不同。松键时两者必须同时有效。
-    const slot = shown && !loading && !overlayOn && pointedItemId != null
+    const slot = ready && pointedItemId != null
       ? document.getElementById(`clip-${pointedItemId}`)
       : null;
     let card = null;
@@ -494,11 +518,11 @@
       const radius = Number(slot.dataset.glass) * layout.scale;
       card = { x, y, size: width, radius, viewportWidth };
     }
-    void invoke("set_selection", { itemId: items[selected]?.id ?? 0, card });
+    void invoke("set_selection", { itemId: ready ? items[selected]?.id ?? 0 : 0, card });
   }
 
   function select(index: number) {
-    if (!items.length) return;
+    if (!ready || !items.length) return;
     const next = Math.min(Math.max(index, 0), items.length - 1);
     if (next === selected) return;
     selected = next;
@@ -510,23 +534,29 @@
     void invoke("hide_panel");
   }
 
+  let pasteInFlight = false;
   async function paste(item: Item | undefined) {
-    if (!item || overlayOn) return;
+    if (!ready || !item || pasteInFlight) return;
+    pasteInFlight = true;
     const seq = showSeq;
     try {
       await invoke("paste_item", { itemId: item.id });
       if (seq === showSeq) resetPanel();
     } catch (err) {
       console.error("粘贴失败", err);
+    } finally {
+      pasteInFlight = false;
     }
   }
 
   async function togglePin(item: Item, event: MouseEvent) {
     event.stopPropagation();
+    if (!ready) return;
+    const seq = showSeq;
     onLeave();
     try {
       await invoke("pin_item", { itemId: item.id, pinned: !item.pinned });
-      await load(query, item.id);
+      if (seq === showSeq && ready) await load(query, item.id);
     } catch (err) {
       console.error("固定失败", err);
     }
@@ -541,20 +571,33 @@
     }
   }
 
-  function onSearchInput() {
-    onLeave();
+  function cancelSearch() {
+    ++loadSeq;
     if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      void load(query, items[selected]?.id);
-    }, 120);
+    debounceTimer = undefined;
+    confirmAfterSearch = false;
   }
 
-  /** 清空搜索框并恢复完整列表。 */
+  function runSearch() {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = undefined;
+    void load(query, items[selected]?.id);
+  }
+
+  function onSearchInput() {
+    cancelSearch();
+    searching = true;
+    if (pointedItemId == null) reportSelection();
+    onLeave();
+    if (!composing) debounceTimer = setTimeout(runSearch, 80);
+  }
+
   function clearQuery() {
     if (!query) return;
     query = "";
-    if (debounceTimer) clearTimeout(debounceTimer);
-    void load("", items[selected]?.id);
+    composing = false;
+    onSearchInput();
+    runSearch();
     focusSearch();
   }
 
@@ -566,7 +609,7 @@
       return;
     }
 
-    if (event.isComposing || event.defaultPrevented) return;
+    if (!shown || composing || event.isComposing || event.defaultPrevented) return;
     if (event.target instanceof HTMLButtonElement && ["Enter", " "].includes(event.key)) return;
     // Windows 仍按着 Ctrl+Shift 时，数字键的 key 是符号，按物理键位选卡。
     const comboDigit = isWindows && event.ctrlKey && event.shiftKey && !event.altKey
@@ -610,7 +653,13 @@
         return;
       case "Enter":
         event.preventDefault();
-        void paste(items[selected]);
+        if (event.repeat) return;
+        if (loading || searching) {
+          confirmAfterSearch = true;
+          if (debounceTimer) runSearch();
+        } else {
+          void paste(items[selected]);
+        }
         return;
     }
 
@@ -626,7 +675,7 @@
 
   /** 窗口出现或结果重排时也会触发 mouseenter，实际移动指针后再切换粘贴目标。 */
   function onTileMove(event: PointerEvent, item: Item, index: number) {
-    if (overlayOn) return;
+    if (!ready) return;
     if (!liquid) reflect(event);
     if (pointedItemId === item.id) return;
     pointedItemId = item.id;
@@ -638,7 +687,7 @@
 
   function onTileWheel(event: WheelEvent, item: Item, index: number) {
     // 按住 Ctrl+Shift+V 滚动时，WebView2 会同时报告 Ctrl 和 Shift。
-    if (overlayOn || loading || (event.ctrlKey && !isWindows)) return;
+    if (!ready || (event.ctrlKey && !isWindows)) return;
     // WebKit 可能把惯性滚动继续发给手势开始时的卡片。
     const slot = event.currentTarget as HTMLElement;
     if (!slot.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
@@ -677,32 +726,22 @@
   }
 
   function showPreview(item: Item) {
-    if (overlayOn || items[selected]?.id !== item.id) return;
+    if (!ready || items[selected]?.id !== item.id) return;
     hoverId = item.id;
     previewFailed = false;
+    fullText = null;
     resetPreviewGesture();
-
-    if (item.kind === "image") {
-      const cached = thumbs[item.id];
-      bigImage = cached ?? null;
-      if (!cached) {
-        void invoke<string | null>("get_item_image", {
-          itemId: item.id,
-          size: 640,
+    if (item.kind !== "image" && item.kind !== "files" && item.text == null) {
+      const seq = showSeq;
+      void invoke<string | null>("get_item_text", { itemId: item.id })
+        .then((text) => {
+          if (seq !== showSeq || hoverId !== item.id) return;
+          fullText = text;
+          previewFailed = text == null;
         })
-          .then((url) => {
-            if (hoverId !== item.id) return;
-            if (url) bigImage = url;
-            else previewFailed = true;
-          })
-          .catch(() => {
-            if (hoverId === item.id) previewFailed = true;
-          });
-      }
-    } else if (hasImagePreview(item)) {
-      bigImage = fileImages[filePath(item)];
-    } else {
-      bigImage = null;
+        .catch(() => {
+          if (seq === showSeq && hoverId === item.id) previewFailed = true;
+        });
     }
   }
 
@@ -710,7 +749,7 @@
     if (hoverTimer) clearTimeout(hoverTimer);
     cancelLeave();
     hoverId = null;
-    bigImage = null;
+    fullText = null;
     resetPreviewGesture();
   }
 
@@ -752,17 +791,15 @@
     stageX = payload?.stageX ?? 0;
     stageY = payload?.stageY ?? 0;
     shown = false;
+    cancelSearch();
     loading = true;
-    previewFailed = false;
+    searching = composing = false;
+    previewFailed = searchFailed = false;
     awaitingPaste = false;
-    query = "";
+    resultsQuery = query = "";
     onLeave();
-    // 与后端同步清零：上一轮可能在页面刷新/中断时留下了未归零的计数
-    pendingFileLoads = 0;
+    pendingFileLoads = fileImageLoads.size;
     reportPendingLoads();
-    // 不能清空 fileProgress：缩略图可能在面板还没打开时就开始加载了（剪贴板入库触发），
-    // 清空会让「读阶段」的进度条消失，而 decode 阶段长时间不再发事件，
-    // 于是整个解码期间进度条都是空的。
 
     await tick();
     await nextPaint();
@@ -774,8 +811,6 @@
     focusSearch();
 
     await load("");
-    if (seq !== showSeq) return;
-    loading = false;
   }
 
   function focusSearch() {
@@ -791,9 +826,26 @@
     return `${Math.floor(diff / 86_400_000)} 天前`;
   }
 
-  function previewText(item: Item) {
-    return item.text || item.preview;
+  const matchPattern = $derived.by(() => {
+    if (!resultsQuery || resultsQuery.length > 512) return null;
+    const terms = resultsQuery.split(/\s+/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return new RegExp("(" + terms.join("|") + ")", "iu");
+  });
+
+  function highlight(text: string) {
+    if (!matchPattern) return [text];
+    if (text.length <= 1024) return text.split(matchPattern);
+    // 长文预览只标第一处，避免重复词创建成千上万个节点。
+    const match = matchPattern.exec(text);
+    return match ? [text.slice(0, match.index), match[0], text.slice(match.index + match[0].length)] : [text];
   }
+
+  $effect(() => {
+    const el = pvTextEl;
+    if (!el || !resultsQuery || (!fullText && !hovered?.text)) return;
+    const mark = el.querySelector("mark");
+    if (mark) el.scrollTop = Math.max(0, mark.offsetTop - el.clientHeight / 3);
+  });
 
   /** UIScrollView 的橡皮筋系数，越小越硬 */
   const PV_RUBBER_C = 0.55;
@@ -925,15 +977,18 @@
 
   function resetPanel() {
     ++showSeq;
-    ++loadSeq;
-    shown = false;
-    loading = false;
+    cancelSearch();
+    shown = loading = searching = composing = false;
     awaitingPaste = false;
     searchEl?.blur();
-    query = "";
-    if (debounceTimer) clearTimeout(debounceTimer);
+    resultsQuery = query = "";
     if (focusTimer) clearTimeout(focusTimer);
     onLeave();
+    items = [];
+    thumbs = {};
+    thumbMiss = {};
+    fileIcons = {};
+    fileImages = {};
   }
 
   onMount(() => {
@@ -983,7 +1038,7 @@
     );
     unlisteners.push(
       await listen("clip://items-updated", () => {
-        void load(query, items[selected]?.id);
+        if (shown && !debounceTimer && !confirmAfterSearch) void load(query, items[selected]?.id);
       }),
     );
     unlisteners.push(
@@ -1005,7 +1060,6 @@
 
     window.addEventListener("keydown", onKeydown);
     window.addEventListener("focus", focusSearch);
-    await load("");
   });
 
   onDestroy(() => {
@@ -1013,13 +1067,17 @@
     unlisteners = [];
     window.removeEventListener("keydown", onKeydown);
     window.removeEventListener("focus", focusSearch);
-    if (debounceTimer) clearTimeout(debounceTimer);
+    cancelSearch();
     if (focusTimer) clearTimeout(focusTimer);
     onLeave();
   });
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
+
+{#snippet matched(text: string)}
+  {#each highlight(text) as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}
+{/snippet}
 
 <main class="panel" class:night class:liquid class:shown data-material={material} class:busy={overlayOn}>
   <div
@@ -1049,12 +1107,14 @@
               bind:this={searchEl}
               bind:value={query}
               oninput={onSearchInput}
+              oncompositionstart={() => { composing = true; onSearchInput(); }}
+              oncompositionend={() => { composing = false; onSearchInput(); }}
               class="search"
               role="combobox"
               aria-label="搜索剪贴板历史"
               aria-controls="history"
               aria-expanded="true"
-              aria-activedescendant={!loading && items[selected] ? `clip-${items[selected].id}` : undefined}
+              aria-activedescendant={ready && items[selected] ? `clip-${items[selected].id}` : undefined}
               placeholder="搜索剪贴板历史"
               spellcheck="false"
               autocomplete="off"
@@ -1067,7 +1127,10 @@
               </button>
             {/if}
           </div>
-          <span class="count" aria-live="polite">{loading ? "载入中" : `${items.length} 条`}</span>
+          <span class="count" class:filtered={!!query} aria-live="polite">
+            {loading ? "载入中" : searching ? "搜索中" : searchFailed ? "读取失败" : `${items.length}${hasMore ? "+" : ""} 条`}
+          </span>
+          <UpdateButton {night} />
           <ThemeSwitch {night} toggle={toggleTheme} />
           <button class="escape" aria-label="关闭面板" title="关闭面板 (Esc)" onclick={closePanel}>Esc</button>
         </div>
@@ -1078,11 +1141,12 @@
         id="history"
         role="listbox"
         aria-label="剪贴板历史"
-        aria-busy={loading}
+        aria-busy={loading || searching}
+        inert={searching}
         use:liquidCards={{
           ids: items.map(item => item.id),
           index: selected,
-          enabled: liquid && shown && !loading && !reducedMotion && !overlayOn,
+          enabled: liquid && ready && !reducedMotion,
           sync: syncLenses,
         }}
       >
@@ -1131,7 +1195,7 @@
               data-glass={liquid ? 25 : 22}
               role="option"
               id={`clip-${item.id}`}
-              aria-label={item.kind === "files" ? fileName(item) : item.preview || item.text}
+              aria-label={item.kind === "files" ? fileName(item) : item.preview || item.text || ""}
               aria-selected={index === selected}
               tabindex="-1"
               onclick={() => paste(item)}
@@ -1162,13 +1226,13 @@
                             <span class="file-ext">{fileExt(item) || "FILE"}</span>
                           {/if}
                         </div>
-                        <span class="file-name">{fileName(item)}</span>
+                        <span class="file-name">{@render matched(fileName(item))}</span>
                         {#if progressOf(item) || fileCount(item) > 1}
                           <span class="file-type">{fileMetaText(item)}</span>
                         {/if}
                       </div>
                     {:else}
-                      <span class="tile-text" dir="auto">{item.preview || item.text}</span>
+                      <span class="tile-text" dir="auto">{@render matched(item.preview || item.text || "")}</span>
                     {/if}
                   </div>
 
@@ -1223,7 +1287,7 @@
                     <path d="M8 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4" />
                   {/if}
                 </svg>
-                {query ? "没有匹配的记录" : "复制的内容会显示在这里"}
+                {searchFailed ? "历史读取失败，请重新打开面板" : query ? "没有匹配的记录" : "复制的内容会显示在这里"}
               </div>
             </div>
           {/each}
@@ -1260,7 +1324,7 @@
               <div class="pv-media">
                 {#if bigImage}
                   <img src={bigImage} alt="" />
-                {:else if previewFailed}
+                {:else if thumbMiss[hovered.id]}
                   <span class="preview-loading">无法预览</span>
                 {:else}
                   <span class="sk-fill" aria-hidden="true"></span>
@@ -1276,9 +1340,9 @@
                     <span class="file-ext">{fileExt(hovered) || "FILE"}</span>
                   {/if}
                 </div>
-                <span class="pv-file-name">{fileName(hovered)}</span>
+                <span class="pv-file-name">{@render matched(fileName(hovered))}</span>
                 <span class="pv-file-type">{fileMetaText(hovered)}</span>
-                <span class="pv-file-path">{filePath(hovered)}</span>
+                <span class="pv-file-path">{@render matched(filePath(hovered))}</span>
               </div>
               {#if progressOf(hovered)}
                 <span
@@ -1296,7 +1360,7 @@
                 style={pvPull
                   ? `transform:translate3d(0,${pvPull.toFixed(2)}px,0)`
                   : undefined}
-              >{previewText(hovered)}</div>
+              >{#if previewFailed}无法读取全文{:else}{@render matched(fullText ?? hovered.text ?? hovered.preview)}{/if}</div>
             {/if}
           </div>
         </div>
@@ -1509,6 +1573,10 @@
     gap: 7px;
   }
 
+  .toolbar:has(:global(.update)) .brand {
+    display: none;
+  }
+
   .brand::after {
     content: "";
     width: 1px;
@@ -1583,6 +1651,34 @@
     color: var(--secondary);
     font-size: 12px;
     font-weight: 500;
+  }
+
+  .count.filtered {
+    min-width: 40px;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  mark {
+    border-radius: 3px;
+    background: #a9eddb;
+    color: #08382f;
+    text-shadow: none;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+
+  .night mark {
+    background: #256458;
+    color: #e1fff6;
+  }
+
+  @media (forced-colors: active) {
+    mark, .night mark {
+      background: Highlight;
+      color: HighlightText;
+      text-decoration: underline;
+    }
   }
 
   .escape {
@@ -2307,7 +2403,7 @@
   }
 
   .liquid .brand,
-  .liquid .count {
+  .liquid .count:not(.filtered) {
     display: none;
   }
 

@@ -53,8 +53,8 @@ password fields keep working exactly as before, and nothing is ever uploaded.
    `1–9` and `0` to select one of the ten slots when the search field is empty.
 3. **You paste.** Release `V` or `⌘` / `Ctrl` over a card, click a card, or press
    `Enter` to confirm a keyboard selection. `Esc` cancels.
-4. **Everything stays local.** History lives in a SQLite database in your home
-   folder. There are no network requests and no telemetry.
+4. **History stays local.** Your clips live in a SQLite database in your home
+   folder. Cliparo never sends clipboard contents to GitHub.
 
 ## Features
 
@@ -69,7 +69,11 @@ password fields keep working exactly as before, and nothing is ever uploaded.
 - **Local full-text search** — SQLite FTS5 incremental search, results as you type.
 - **Pin favorites** — keep frequently used items at the top of the list.
 - **Private by default** — content copied from `1Password` and `Keychain Access`
-  (macOS) is never stored. No network access, no telemetry, no auto-update checks.
+  (macOS) is excluded by default. Cliparo has no telemetry.
+- **Signed updates** — starting with v0.5.0, a button beside the theme switch
+  appears when a newer stable release is available. Click it to download,
+  verify, install and restart. Your history and preferences stay in place.
+  If you use v0.4.0 or earlier, install the latest version manually once.
 - **Automatic cleanup** — keeps the most recent 500 items for 90 days by
   default (pinned items are never cleaned).
 
@@ -119,7 +123,9 @@ Details, signing notes and troubleshooting live in the
   - Windows: `%APPDATA%\com.kamisheng.cliparo\cliparo.db`
 - The database is **unencrypted SQLite** at this stage. To wipe your history
   completely, quit Cliparo and delete that file.
-- No network requests, no telemetry, no crash reporting.
+- Installed builds check GitHub at startup and every 15 minutes. Turn off
+  automatic checks in the tray menu to check manually. Packages download
+  only when you click Update. No telemetry or crash reporting.
 - Sensitive contexts (password fields, Secure Input) degrade silently: no panel,
   no interception, normal paste unaffected.
 

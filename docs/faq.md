@@ -46,8 +46,17 @@ simply stays out of the way there.
 
 ## Is my clipboard uploaded anywhere?
 
-No. Cliparo performs no network requests, includes no telemetry, and has no
-auto-update checks. All history stays in a local file.
+No. Clipboard history stays in a local file. Cliparo has no telemetry.
+Installed builds contact GitHub at startup and every 15 minutes for release
+metadata. You can disable automatic checks in the tray menu. Update downloads
+start only after you click the update button.
+
+## Why don't I see an update button?
+
+The button appears beside the theme switch only when a newer stable version
+is available. Use the tray menu to check now. On v0.4.0 or earlier, install
+the [latest release](https://github.com/kamisheng/cliparo/releases/latest)
+manually once. Debug builds do not replace themselves.
 
 ## Where is my data, and is it encrypted?
 

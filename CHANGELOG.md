@@ -11,6 +11,20 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.5.0] - 2026-12-30
+
+### Added
+- Installed copies check GitHub for stable releases at startup and every 15 minutes. The tray menu lets you check now or turn off automatic checks.
+- When a newer release is available, click the update button beside the theme switch. Cliparo downloads the package, verifies its signature and version, then replaces the app and restarts. History and preferences stay in place. Windows keeps your installer type (EXE or MSI).
+- If you're on v0.4.0 or earlier, install this release manually once. The button appears when a subsequent stable release is available.
+
+### Changed
+- Cliparo skips unchanged clipboard data and fetches long text when you preview it. The image thumbnail cache is limited to 16 MiB.
+- Search matches Chinese phrases, symbols and paths, highlights matches in context and lets you clear the query in one click.
+
+### Fixed
+- Pressing Enter while a search is running waits for its results. Cancelled searches and input method composition no longer trigger a paste of the previous selection.
+
 ## [v0.4.0] - 2026-12-30
 
 ### Changed

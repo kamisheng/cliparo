@@ -30,4 +30,5 @@ This is a personally maintained project; reports will be acknowledged and answer
 - The database is an **unencrypted SQLite** file at `~/Library/Application Support/com.kamisheng.cliparo/cliparo.db` (macOS). Any local user who can read that file can read the clipboard history.
 - Relies on macOS Accessibility / Input Monitoring permissions; keys are not intercepted without authorization.
 - Password fields, Secure Input, Windows elevated windows, and similar scenarios degrade silently by design.
-- The app makes no network requests and contains no telemetry.
+- Installed builds check GitHub Releases at startup and every 15 minutes unless automatic checks are disabled in the tray menu. Checks and downloads send no clipboard data. There is no telemetry.
+- Updates require a click. The app checks the package URL, verifies the signature against its embedded public key and requires the signed version to match the announced version. This check is separate from macOS notarization and Windows code signing.

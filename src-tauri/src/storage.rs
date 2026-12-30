@@ -1,6 +1,6 @@
 //! SQLite 存储层：多格式历史入库、去重、FTS5 检索、上限/过期清理。
 
-use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -10,24 +10,29 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-/// 单条历史记录。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// 粘贴时读取的完整内容。
 pub struct Item {
-    pub id: i64,
     pub kind: String,
     pub text: String,
+}
+
+/// 卡片列表只携带短文本和文件路径，长文本在悬停预览时再取。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub id: i64,
+    pub kind: String,
+    pub text: Option<String>,
     pub preview: String,
-    pub source_app: Option<String>,
-    pub source_bundle: Option<String>,
     pub created_at: i64,
-    pub last_used_at: Option<i64>,
-    pub use_count: i64,
     pub pinned: bool,
 }
 
+const INLINE_BYTES: usize = 1024;
+
 /// 新记录。
 pub struct NewItem<'a> {
+    pub hash: &'a str,
     pub kind: &'a str,
     pub text: Option<&'a str>,
     pub preview: &'a str,
@@ -44,10 +49,37 @@ pub struct CaptureSettings {
     pub excluded_apps: Vec<String>,
 }
 
+#[derive(Default)]
+struct Thumbnails {
+    entries: VecDeque<((String, u32), String)>,
+}
+
+impl Thumbnails {
+    fn get(&mut self, key: &(String, u32)) -> Option<String> {
+        let index = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(index)?;
+        let url = entry.1.clone();
+        self.entries.push_back(entry);
+        Some(url)
+    }
+
+    fn insert(&mut self, key: (String, u32), url: String) {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        if url.len() > LIMIT {
+            return;
+        }
+        self.entries.retain(|(k, _)| *k != key);
+        let mut bytes = self.entries.iter().map(|(_, v)| v.len()).sum::<usize>() + url.len();
+        while bytes > LIMIT || self.entries.len() >= 64 {
+            bytes -= self.entries.pop_front().unwrap().1.len();
+        }
+        self.entries.push_back((key, url));
+    }
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
-    /// 图片缩略图缓存，key 为 (条目 id, 目标边长)，value 为 data URL
-    thumbs: Mutex<HashMap<(i64, u32), String>>,
+    thumbs: Mutex<Thumbnails>,
 }
 
 impl Db {
@@ -68,14 +100,14 @@ impl Db {
 
         Ok(Self {
             conn: Mutex::new(conn),
-            thumbs: Mutex::new(HashMap::new()),
+            thumbs: Mutex::default(),
         })
     }
 
     /// 入库一条剪贴板内容；同内容只保留一条并刷新时间。
-    pub fn insert(&self, item: NewItem<'_>) -> rusqlite::Result<Item> {
+    pub fn insert(&self, item: NewItem<'_>) -> rusqlite::Result<i64> {
         let conn = self.conn.lock().unwrap();
-        let hash = content_hash_item(item.kind, item.payload, item.text);
+        let hash = item.hash;
         let now = now_ms();
 
         let existing: Option<i64> = conn
@@ -119,56 +151,75 @@ impl Db {
             }
         };
 
-        get_locked(&conn, id)
+        Ok(id)
     }
 
-    /// 列出历史；query 非空时走 FTS5 前缀匹配。
-    pub fn list(&self, query: &str, limit: u32) -> rusqlite::Result<Vec<Item>> {
+    /// 拉取卡片摘要，搜索时在命中位置截取上下文。
+    pub fn list(&self, query: &str, limit: u32) -> rusqlite::Result<Vec<Card>> {
+        let terms = search_terms(query);
+        let mut sql = format!(
+            "SELECT id, kind, preview, created_at, pinned,
+                    CASE WHEN ?1 OR kind = 'files' OR octet_length(text) <= {INLINE_BYTES}
+                         THEN text END
+             FROM items"
+        );
+        let (filter, values) = search_filter(&terms);
+        sql.push_str(&filter);
+        sql.push_str(" ORDER BY pinned DESC, created_at DESC, id DESC LIMIT ?");
+        let searching = !terms.is_empty();
+        let limit = limit.clamp(1, 500);
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&searching];
+        args.extend(values.iter().map(|v| v as &dyn rusqlite::ToSql));
+        args.push(&limit);
+
         let conn = self.conn.lock().unwrap();
-        let limit = limit.clamp(1, 500) as i64;
-        let fts = fts_query(query);
-
-        let mut items = Vec::new();
-
-        if fts.is_empty() {
-            let mut stmt = conn.prepare(
-                "SELECT id, kind, text, preview, source_app, source_bundle,
-                        created_at, last_used_at, use_count, pinned
-                 FROM items ORDER BY pinned DESC, created_at DESC LIMIT ?1",
-            )?;
-            let rows = stmt.query_map(params![limit], row_to_item)?;
-            for row in rows {
-                items.push(row?);
+        let mut stmt = conn.prepare_cached(&sql)?;
+        stmt.query_map(args.as_slice(), |row| {
+            let kind: String = row.get(1)?;
+            let mut preview = row.get::<_, Option<String>>(2)?.unwrap_or_default();
+            let text = row.get_ref(5)?.as_str().ok();
+            if searching
+                && kind != "files"
+                && let Some(full) = text
+            {
+                preview = search_preview(full, &terms);
             }
-        } else {
-            let mut stmt = conn.prepare(
-                "SELECT i.id, i.kind, i.text, i.preview, i.source_app, i.source_bundle,
-                        i.created_at, i.last_used_at, i.use_count, i.pinned
-                 FROM items i JOIN items_fts f ON f.rowid = i.id
-                 WHERE items_fts MATCH ?1
-                 ORDER BY i.pinned DESC, i.created_at DESC LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(params![fts, limit], row_to_item)?;
-            for row in rows {
-                items.push(row?);
-            }
-        }
+            Ok(Card {
+                id: row.get(0)?,
+                text: text
+                    .filter(|s| kind == "files" || s.len() <= INLINE_BYTES)
+                    .map(str::to_owned),
+                kind,
+                preview,
+                created_at: row.get(3)?,
+                pinned: row.get::<_, i64>(4)? != 0,
+            })
+        })?
+        .collect()
+    }
 
-        Ok(items)
+    pub fn text(&self, id: i64) -> rusqlite::Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT text FROM items WHERE id = ?1 AND text IS NOT NULL",
+            params![id],
+            |row| row.get(0),
+        )
+        .optional()
     }
 
     /// 读取条目及其原始载荷。
     pub fn get_with_payload(&self, id: i64) -> rusqlite::Result<Option<(Item, Option<Vec<u8>>)>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, kind, text, preview, source_app, source_bundle,
-                    created_at, last_used_at, use_count, pinned, payload
-             FROM items WHERE id = ?1",
+            "SELECT kind, text, payload FROM items WHERE id = ?1",
             params![id],
             |row| {
-                let item = row_to_item(row)?;
-                let payload: Option<Vec<u8>> = row.get(10)?;
-                Ok((item, payload))
+                let item = Item {
+                    kind: row.get(0)?,
+                    text: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                };
+                Ok((item, row.get(2)?))
             },
         )
         .optional()
@@ -204,24 +255,25 @@ impl Db {
 
     /// 读取图片条目的 data URL，按目标边长缩放并缓存。
     pub fn image_data_url(&self, id: i64, size: u32) -> Option<String> {
-        let key = (id, size.clamp(32, 1024));
-        if let Some(cached) = self.thumbs.lock().unwrap().get(&key) {
-            return Some(cached.clone());
-        }
-
-        let payload: Vec<u8> = {
+        // SQLite 会复用已删除的行号。以内容哈希为键，命中时不读取原图。
+        let (key, payload) = {
             let conn = self.conn.lock().unwrap();
-            let found: Option<Option<Vec<u8>>> = conn
-                .query_row(
-                    "SELECT payload FROM items WHERE id = ?1 AND kind = 'image'",
-                    params![id],
-                    |row| row.get::<_, Option<Vec<u8>>>(0),
-                )
-                .optional()
-                .ok()
-                .flatten();
-            found.flatten()
-        }?;
+            let hash: String = conn
+                .prepare_cached("SELECT content_hash FROM items WHERE id = ?1 AND kind = 'image'")
+                .ok()?
+                .query_row([id], |row| row.get(0))
+                .ok()?;
+            let key = (hash, size.clamp(32, 1024));
+            if let Some(cached) = self.thumbs.lock().unwrap().get(&key) {
+                return Some(cached);
+            }
+            let bytes: Vec<u8> = conn
+                .query_row("SELECT payload FROM items WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .ok()?;
+            (key, bytes)
+        };
 
         let image = RustImageData::from_bytes(&payload).ok()?;
         let thumb = image.thumbnail(key.1, key.1).ok()?;
@@ -230,6 +282,19 @@ impl Db {
 
         self.thumbs.lock().unwrap().insert(key, url.clone());
         Some(url)
+    }
+
+    pub fn auto_update_checks(&self) -> bool {
+        read_setting(&self.conn.lock().unwrap(), "auto_update_checks").as_deref() != Some("false")
+    }
+
+    pub fn set_auto_update_checks(&self, enabled: bool) -> rusqlite::Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO settings(key, value) VALUES ('auto_update_checks', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![enabled.to_string()],
+        )?;
+        Ok(())
     }
 
     /// 读取采集设置，未配置时用默认值。
@@ -318,7 +383,9 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
           INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
         END;
-        CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE ON items BEGIN
+        DROP TRIGGER IF EXISTS items_au;
+        CREATE TRIGGER IF NOT EXISTS items_text_au AFTER UPDATE OF text ON items
+        WHEN old.text IS NOT new.text BEGIN
           INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
           INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
         END;
@@ -328,31 +395,6 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
           value TEXT NOT NULL
         );
         "#,
-    )
-}
-
-fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
-    Ok(Item {
-        id: row.get(0)?,
-        kind: row.get(1)?,
-        text: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        preview: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-        source_app: row.get(4)?,
-        source_bundle: row.get(5)?,
-        created_at: row.get(6)?,
-        last_used_at: row.get(7)?,
-        use_count: row.get(8)?,
-        pinned: row.get::<_, i64>(9)? != 0,
-    })
-}
-
-fn get_locked(conn: &Connection, id: i64) -> rusqlite::Result<Item> {
-    conn.query_row(
-        "SELECT id, kind, text, preview, source_app, source_bundle,
-                created_at, last_used_at, use_count, pinned
-         FROM items WHERE id = ?1",
-        params![id],
-        row_to_item,
     )
 }
 
@@ -378,8 +420,25 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn make_preview(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    flat.chars().take(160).collect()
+    let mut space = true;
+    let mut preview: String = text
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_whitespace() {
+                let repeated = space;
+                space = true;
+                (!repeated).then_some(' ')
+            } else {
+                space = false;
+                Some(ch)
+            }
+        })
+        .take(160)
+        .collect();
+    if preview.ends_with(' ') {
+        preview.pop();
+    }
+    preview
 }
 
 /// 极简 base64 编码，仅用于把缩略图 PNG 包成 data URL，避免额外依赖。
@@ -407,13 +466,194 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
     out
 }
 
-/// 把用户输入转成 FTS5 前缀查询：每个 token 用双引号包裹并加 `*`。
-fn fts_query(query: &str) -> String {
-    query
-        .split_whitespace()
-        .map(|token| token.replace('"', ""))
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("\"{token}\"*"))
-        .collect::<Vec<_>>()
-        .join(" ")
+fn search_terms(query: &str) -> Vec<&str> {
+    let terms: Vec<_> = query.split_whitespace().take(33).collect();
+    if terms.len() > 32 {
+        vec![query.trim()]
+    } else {
+        terms
+    }
+}
+
+/// 英文单词使用 FTS5 前缀索引。连续中文、代码符号和路径按字面匹配。
+fn search_filter(terms: &[&str]) -> (String, Vec<String>) {
+    if terms.is_empty() {
+        return (String::new(), vec![]);
+    }
+    let mut filters = Vec::new();
+    let mut values = Vec::new();
+    let mut prefixes = Vec::new();
+    for &term in terms {
+        if term.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            prefixes.push(format!("\"{term}\"*"));
+        } else if term.bytes().any(|c| c.is_ascii_alphabetic()) {
+            filters.push("instr(lower(text), lower(?)) > 0");
+            values.push(term.to_owned());
+        } else {
+            filters.push("instr(CAST(text AS BLOB), CAST(? AS BLOB)) > 0");
+            values.push(term.to_owned());
+        }
+    }
+    if !prefixes.is_empty() {
+        filters.push("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?)");
+        values.push(prefixes.join(" "));
+    }
+    (format!(" WHERE {}", filters.join(" AND ")), values)
+}
+
+fn search_preview(text: &str, terms: &[&str]) -> String {
+    let mut lower = None;
+    for &term in terms {
+        let hit = text.find(term).or_else(|| {
+            if !term.bytes().any(|c| c.is_ascii_alphabetic()) {
+                return None;
+            }
+            lower
+                .get_or_insert_with(|| text.to_ascii_lowercase())
+                .find(&term.to_ascii_lowercase())
+        });
+        if let Some(pos) = hit {
+            if let Some((start, _)) = text[..pos].char_indices().rev().nth(5) {
+                return format!("…{}", make_preview(&text[start..]));
+            }
+            break;
+        }
+    }
+    make_preview(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Db {
+        Db::open(Path::new(":memory:")).unwrap()
+    }
+
+    fn add(db: &Db, kind: &str, text: &str, payload: Option<&[u8]>) -> i64 {
+        db.insert(NewItem {
+            hash: &content_hash_item(kind, payload, Some(text)),
+            kind,
+            text: Some(text),
+            preview: &make_preview(text),
+            payload,
+            formats_json: "[]",
+            source_app: None,
+            source_bundle: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn thumbnail_cache_keeps_recent_entries_and_limits_bytes() {
+        let mut cache = Thumbnails::default();
+        let key = |n: u32| (n.to_string(), 512);
+        for i in 0..64 {
+            cache.insert(key(i), i.to_string());
+        }
+        assert_eq!(cache.get(&key(0)).as_deref(), Some("0"));
+        cache.insert(key(64), "next".into());
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(0)).is_some());
+        cache.insert(key(65), "x".repeat(16 * 1024 * 1024));
+        assert_eq!(cache.entries.len(), 1);
+        cache.insert(key(65), "replacement".into());
+        assert_eq!(cache.entries.len(), 1);
+    }
+
+    #[test]
+    fn update_check_preference_does_not_change_capture_settings() {
+        let db = db();
+        assert!(db.auto_update_checks());
+        db.set_auto_update_checks(false).unwrap();
+        assert!(!db.auto_update_checks());
+        assert_eq!(db.settings().max_items, 500);
+        db.set_auto_update_checks(true).unwrap();
+        assert!(db.auto_update_checks());
+    }
+
+    #[test]
+    fn compact_cards_keep_search_context_and_original_paste_formats() {
+        let db = db();
+        let text = format!("{}📎本周预算审批流程调整", "段落 \n".repeat(2500));
+        let html = b"<b>original</b>";
+        let id = add(&db, "html", &text, Some(html));
+        let card = db.list("", 10).unwrap().pop().unwrap();
+        assert!(card.text.is_none());
+        assert!(serde_json::to_vec(&card).unwrap().len() < INLINE_BYTES);
+        assert!(!card.preview.contains("审批流程"));
+        let hit = db.list("审批流程", 10).unwrap().pop().unwrap();
+        assert_eq!(hit.id, id);
+        assert!(hit.preview.starts_with("…"));
+        assert!(hit.preview.contains("审批流程"));
+        assert_eq!(db.text(id).unwrap().unwrap(), text);
+        let (paste, bytes) = db.get_with_payload(id).unwrap().unwrap();
+        assert_eq!(paste.kind, "html");
+        assert_eq!(paste.text, text);
+        assert_eq!(bytes.unwrap(), html);
+    }
+
+    #[test]
+    fn search_combines_prefixes_with_literal_cjk_symbols_and_paths() {
+        let db = db();
+        let a = add(&db, "text", "Cliparo 更新说明 20% C++ a_b \"alpha\"", None);
+        let b = add(&db, "text", "Clipping update 209 C# axb", None);
+        let path = r"C:\Documents\重要会议记录.PDF";
+        let c = add(&db, "files", path, None);
+        db.set_pinned(a, true).unwrap();
+        for q in ["CLIP 说明", "20%", "C++", "a_b", "\"", "  新说   al "] {
+            let hits = db.list(q, 10).unwrap();
+            assert_eq!(hits.len(), 1, "{q}");
+            assert_eq!(hits[0].id, a);
+        }
+        let files = db.list("会议记录.pdf", 10).unwrap();
+        assert_eq!(files[0].text.as_deref(), Some(path));
+        assert_eq!(files[0].id, c);
+        assert_eq!(db.list("clip", 10).unwrap().len(), 2);
+        assert_eq!(db.list("clip", 1).unwrap()[0].id, a);
+        assert_eq!(db.list("clipp", 10).unwrap()[0].id, b);
+        assert!(db.list("a%b", 10).unwrap().is_empty());
+        assert_eq!(db.list("  ", 10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn upgrade_replaces_metadata_trigger_without_reindexing_history() {
+        let db = db();
+        let id = add(&db, "text", "first", None);
+        db.set_pinned(id, true).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER items_text_au;
+                CREATE TRIGGER items_au AFTER UPDATE ON items BEGIN
+                  INSERT INTO items_fts(items_fts, rowid, text) VALUES ('delete', old.id, old.text);
+                  INSERT INTO items_fts(rowid, text) VALUES (new.id, new.text);
+                END;",
+            )
+            .unwrap();
+            migrate(&conn).unwrap();
+            migrate(&conn).unwrap();
+        }
+        let before = db.conn.lock().unwrap().total_changes();
+        db.mark_used(id).unwrap();
+        assert_eq!(db.conn.lock().unwrap().total_changes(), before + 1);
+        assert!(db.list("first", 10).unwrap()[0].pinned);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute("UPDATE items SET text='second' WHERE id=?1", [id])
+            .unwrap();
+        assert!(db.list("first", 10).unwrap().is_empty());
+        assert_eq!(db.list("sec", 10).unwrap()[0].id, id);
+    }
+
+    #[test]
+    fn previews_fold_whitespace_and_stop_at_unicode_boundaries() {
+        assert_eq!(
+            make_preview("   中文\n \t 一二  \u{2002}三 "),
+            "中文 一二 三"
+        );
+        assert_eq!(make_preview(&"测".repeat(50_000)), "测".repeat(160));
+        assert!(make_preview("  \n \t").is_empty());
+    }
 }

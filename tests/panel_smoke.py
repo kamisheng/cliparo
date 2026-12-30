@@ -9,8 +9,10 @@ BUILD = Path(__file__).resolve().parents[1] / "build"
 
 # 模拟窗口和 IPC，测试不会接触系统剪贴板或真实数据库。
 FIXTURE = r"""
-const callbacks = [], listeners = {};
-window.audit = { selected: 0, pastes: [], layouts: [], hidden: 0 };
+const callbacks = [];
+window.updates = { current: null, requests: [] };
+window.listeners = {};
+window.audit = { selected: 0, pastes: [], layouts: [], hidden: 0, queries: [], texts: [], images: 0 };
 window.fire = (name, payload = {}) => callbacks[listeners["clip://" + name]]({payload});
 const records = [
   "今天的会议纪要。".repeat(70), "Spring motion study", "Image",
@@ -26,8 +28,18 @@ window.__TAURI_INTERNALS__ = {
   async invoke(cmd, args) {
     switch (cmd) {
       case "plugin:event|listen": listeners[args.event] = args.handler; return args.handler;
-      case "get_items": return records.filter(x => x.text.includes(args.query));
-      case "get_item_image": return "/favicon.png";
+      case "get_update_status": return updates.current;
+      case "install_update":
+        updates.requests.push(args.version);
+        return;
+      case "get_items": {
+        audit.queries.push(args.query);
+        const found = records.filter(x => x.text.includes(args.query)).slice(0, args.limit);
+        if (args.query === "delayed") await new Promise(resolve => window.finishQuery = resolve);
+        return found.map(x => ({ ...x, text: x.text.length > 300 ? null : x.text }));
+      }
+      case "get_item_text": audit.texts.push(args.itemId); return records.find(x => x.id === args.itemId).text;
+      case "get_item_image": audit.images++; return "/favicon.png";
       case "get_file_icon": return null;
       case "sync_panel_glass": audit.layouts.push(args.panes); return args.panes.length ? window.surface : "plain";
       case "set_selection": audit.selected = args.itemId; audit.card = args.card; break;
@@ -290,6 +302,97 @@ def check_pull(page, options, motion):
         page.emulate_media(reduced_motion=motion)
 
 
+def check_update(page):
+    button = page.locator(".update")
+    search = page.get_by_role("combobox")
+    expect(button).to_have_count(0)
+    before = page.evaluate("audit.pastes.length")
+    page.evaluate("""() => {
+        window.statusUpdate = (phase, percent = null) => {
+            updates.current = phase ? { version: "1.2.3", phase, percent } : null;
+            fire('update-status', updates.current);
+        };
+        statusUpdate('available');
+    }""")
+    expect(button).to_have_accessible_name("更新至 1.2.3 并重启")
+    expect(button).to_have_text("更新 1.2.3")
+    assert page.evaluate("!updates.requests.length")
+    assert search.bounding_box()["width"] > 100
+    assert page.locator(".toolbar").evaluate("bar => bar.scrollWidth <= bar.clientWidth")
+    button.click()
+    expect(button).to_be_disabled()
+    page.evaluate("statusUpdate('downloading', 42)")
+    expect(button).to_have_text("下载 42%")
+    page.evaluate("document.querySelector('.update').click()")
+    assert page.evaluate("updates.requests") == ["1.2.3"]
+    page.evaluate("() => { fire('hide-panel'); statusUpdate('failed'); fire('show-panel'); }")
+    expect(search).to_be_focused()
+    expect(button).to_have_text("重试更新")
+    expect(button).to_be_enabled()
+    button.press("Enter")
+    expect(button).to_be_disabled()
+    assert page.evaluate("updates.requests") == ["1.2.3", "1.2.3"]
+    page.evaluate("statusUpdate('installing')")
+    expect(button).to_have_text("正在安装")
+    page.evaluate("statusUpdate(null)")
+    expect(button).to_have_count(0)
+    assert page.evaluate("audit.pastes.length") == before
+
+
+def check_search(page):
+    search = page.get_by_role("combobox")
+    options = page.get_by_role("option")
+    page.evaluate("fire('show-panel')")
+    expect(search).to_be_focused()
+    # 同一轮事件内直接确认，不能粘贴上一轮的第一条。
+    search.evaluate("""el => {
+        el.value = 'Brief';
+        el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    }""")
+    page.wait_for_function("audit.pastes.at(-1) === 4")
+    before = page.evaluate("audit.pastes.length")
+    page.evaluate("fire('show-panel')")
+    expect(search).to_be_focused()
+    options.first.hover()
+    page.wait_for_function("audit.card !== null")
+    search.fill("delayed")
+    page.wait_for_function("window.finishQuery !== undefined")
+    assert page.evaluate("!audit.card && !audit.selected")
+    search.press("Enter")
+    search.fill("Spring")
+    page.evaluate("finishQuery()")
+    expect(options).to_have_count(1)
+    expect(options.locator("mark")).to_have_text("Spring")
+    assert page.evaluate("audit.pastes.length") == before
+    search.dispatch_event("compositionstart")
+    search.fill("会议")
+    search.press("Enter")
+    page.wait_for_timeout(130)
+    assert page.evaluate("audit.queries.at(-1)") == "Spring"
+    search.dispatch_event("compositionend")
+    expect(options.first.locator("mark").first).to_have_text("会议")
+    options.first.hover()
+    expect(page.locator(".preview-text")).to_contain_text("今天的会议纪要。" * 70)
+    assert page.evaluate("audit.texts.at(-1)") == 1
+    search.fill(".pdf")
+    expect(options.first).to_have_accessible_name("Brief.pdf")
+    expect(options.locator("mark")).to_have_text(".pdf")
+    search.fill("nothing-here")
+    search.press("Enter")
+    expect(options).to_have_count(0)
+    assert page.evaluate("audit.pastes.length") == before
+    page.evaluate("window.finishQuery = undefined")
+    search.fill("delayed")
+    page.wait_for_function("window.finishQuery !== undefined")
+    search.press("Enter")
+    search.press("Escape")
+    page.evaluate("finishQuery(); fire('items-updated')")
+    expect(options).to_have_count(0)
+    assert page.evaluate("audit.pastes.length") == before
+    assert page.evaluate("audit.queries.at(-1)") == "delayed"
+
+
 def check_panel(browser, width, height, theme, motion, surface="plain", platform="MacIntel"):
     windows = platform == "Win32"
     liquid = surface == "glass" or windows
@@ -302,13 +405,16 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
     page.add_init_script(f"window.surface = '{surface}';" + FIXTURE)
     page.add_init_script(f"Object.defineProperty(navigator, 'platform', {{get: () => '{platform}'}})")
     page.goto("https://cliparo.test/panel")
-    page.wait_for_function("audit.selected === 1")
+    page.wait_for_function("listeners['clip://file-progress'] !== undefined")
+    page.evaluate("for (let i = 0; i < 8; i++) fire('items-updated')")
+    assert page.evaluate("!audit.queries.length && !audit.images && !audit.texts.length")
     page.evaluate("fire('show-panel', {stageX: 140, stageY: 75})")
     search = page.get_by_role("combobox")
     options = page.get_by_role("option")
     expect(search).to_be_focused()
     expect(options).to_have_count(10)
     expect(options.nth(3)).to_have_accessible_name("Brief.pdf")
+    assert page.evaluate("audit.queries.length === 1 && !audit.texts.length")
     page.wait_for_function("audit.layouts.at(-1)?.length === 11")
     if liquid:
         expect(page.locator(".panel")).to_have_attribute("data-material", surface)
@@ -418,6 +524,10 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
     expect(search).to_be_focused()
     expect(search).to_have_value("Brief")
     assert page.evaluate("audit.pastes") == [1, 3]
+    check_update(page)
+    if width == 1280:
+        page.get_by_role("button", name="关闭面板").click()
+        check_search(page)
     page.reload()
     expect(toggle).to_have_attribute("aria-pressed", str(theme == "light").lower())
     toggle.press("Space")

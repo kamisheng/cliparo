@@ -43,11 +43,12 @@ The user keeps typing context in the app underneath.
 | Path | Responsibility |
 |---|---|
 | `src-tauri/src/input/` | Global key hook. `mac.rs` installs the `CGEventTap`, recognizes only `⌘⇧V`, swallows the combo, tracks modifier state and emits `ShowPanel` / `ConfirmPaste` / `HidePanel` on a channel. `win.rs` is a stub for `WH_KEYBOARD_LL`. |
-| `src-tauri/src/clipboard.rs` | Watches the pasteboard, captures every available format, computes a content hash for dedupe, reads the source app, applies the exclusion list. |
-| `src-tauri/src/storage.rs` | SQLite schema and migrations (`items`, `items_fts`, `settings`), CRUD, pinning, FTS search, cleanup by age and item cap. |
+| `src-tauri/src/clipboard.rs` | Checks the pasteboard change count or clipboard sequence number before reading formats. Captured items are hashed, filtered and stored. |
+| `src-tauri/src/storage.rs` | SQLite schema and migrations, compact card summaries, FTS5 prefixes, literal matching, pinning, bounded thumbnails and cleanup. |
+| `src-tauri/src/updater.rs` | Checks GitHub Releases for stable updates, validates the selected package and delegates signature verification and installation to Tauri. The panel receives progress and can request the offered version. |
 | `src-tauri/src/paste.rs` | Restores an item's original formats to the pasteboard, then synthesizes `⌘V` with `PASTE_MARKER` in `kCGEventSourceUserData`. |
 | `src-tauri/src/panel.rs` | Creates the `NSPanel`, applies vibrancy, positions it near the cursor with edge flipping on every monitor, converts to physical pixels. |
-| `src-tauri/src/ipc.rs` | Tauri commands: `get_items`, `get_item_image`, `get_file_icon`, `get_file_image`, `set_selection`, `paste_item`, `pin_item`, `delete_item`, `show/hide_panel`. |
+| `src-tauri/src/ipc.rs` | Commands for `get_items`, `get_item_text`, `get_item_image`, `get_file_icon`, `get_file_image`, `set_selection`, `paste_item`, `pin_item` and `delete_item`. |
 | `src-tauri/src/lib.rs` | App setup, tray icon, IPC registration, wiring the input channel to the panel. |
 | `src/routes/panel/+page.svelte` | The panel UI: grid, search box, hover preview, pin control, keyboard handling. |
 

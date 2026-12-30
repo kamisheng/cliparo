@@ -18,25 +18,69 @@ struct Captured {
     formats_json: &'static str,
 }
 
-/// 启动后台轮询线程：macOS 没有剪贴板变更通知，只能轮询 changeCount。
+#[derive(Default)]
+struct ClipboardMonitor {
+    revision: Option<u64>,
+    last_hash: String,
+}
+
+impl ClipboardMonitor {
+    /// 读取失败时不推进版本，下一轮重试被其他进程占用的剪贴板。
+    fn read_changed(
+        &mut self,
+        revision: Option<u64>,
+        read: impl FnOnce() -> Option<Captured>,
+    ) -> Option<Captured> {
+        if revision.is_some() && revision == self.revision {
+            return None;
+        }
+        let captured = read()?;
+        self.revision = revision;
+        let hash = content_hash_item(
+            captured.kind,
+            captured.payload.as_deref(),
+            captured.text.as_deref(),
+        );
+        if hash == self.last_hash {
+            return None;
+        }
+        self.last_hash = hash;
+        Some(captured)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clipboard_revision() -> Option<u64> {
+    Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as u64)
+}
+
+#[cfg(target_os = "windows")]
+fn clipboard_revision() -> Option<u64> {
+    let revision =
+        unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    (revision != 0).then_some(u64::from(revision))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn clipboard_revision() -> Option<u64> {
+    None
+}
+
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last_hash = String::new();
-
-        loop {
-            if let Ok(ctx) = ClipboardContext::new() {
-                if let Some(captured) = read_clipboard(&ctx) {
-                    let hash = content_hash_item(
-                        captured.kind,
-                        captured.payload.as_deref(),
-                        captured.text.as_deref(),
-                    );
-                    if hash != last_hash {
-                        last_hash = hash;
-                        capture(&app, captured);
-                    }
-                }
+        let mut monitor = ClipboardMonitor::default();
+        let mut poll = || {
+            if let Some(captured) = monitor.read_changed(clipboard_revision(), || {
+                read_clipboard(&ClipboardContext::new().ok()?)
+            }) {
+                capture(&app, captured, &monitor.last_hash);
             }
+        };
+        loop {
+            #[cfg(target_os = "macos")]
+            objc2::rc::autoreleasepool(|_| poll());
+            #[cfg(not(target_os = "macos"))]
+            poll();
 
             std::thread::sleep(POLL_INTERVAL);
         }
@@ -134,7 +178,7 @@ fn read_clipboard(ctx: &ClipboardContext) -> Option<Captured> {
     })
 }
 
-fn capture(app: &AppHandle, captured: Captured) {
+fn capture(app: &AppHandle, captured: Captured, hash: &str) {
     let state = app.state::<crate::AppState>();
     let settings = state.db.settings();
     let (source_app, source_bundle) = frontmost_app();
@@ -149,6 +193,7 @@ fn capture(app: &AppHandle, captured: Captured) {
     }
 
     let result = state.db.insert(NewItem {
+        hash,
         kind: captured.kind,
         text: captured.text.as_deref(),
         preview: &captured.preview,
@@ -159,25 +204,11 @@ fn capture(app: &AppHandle, captured: Captured) {
     });
 
     match result {
-        Ok(item) => {
-            eprintln!(
-                "[cliparo] 入库 id={} kind={} preview={:?}",
-                item.id, item.kind, item.preview
-            );
+        Ok(_) => {
             let _ = state.db.cleanup(settings.max_items, settings.expire_days);
-            emit_items(app);
+            let _ = app.emit("clip://items-updated", ());
         }
         Err(err) => eprintln!("[cliparo] 入库失败: {err}"),
-    }
-}
-
-fn emit_items(app: &AppHandle) {
-    let state = app.state::<crate::AppState>();
-    if let Ok(items) = state.db.list("", 200) {
-        let _ = app.emit(
-            "clip://items-updated",
-            serde_json::json!({ "query": "", "items": items }),
-        );
     }
 }
 
@@ -343,4 +374,49 @@ fn frontmost_app() -> (Option<String>, Option<String>) {
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn frontmost_app() -> (Option<String>, Option<String>) {
     (None, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(text: &str) -> Option<Captured> {
+        Some(Captured {
+            kind: "text",
+            text: Some(text.into()),
+            preview: make_preview(text),
+            payload: None,
+            formats_json: "[]",
+        })
+    }
+
+    #[test]
+    fn unchanged_clipboard_skips_all_format_decoding() {
+        let mut monitor = ClipboardMonitor::default();
+        assert!(monitor.read_changed(Some(0), || sample("A")).is_some());
+        for _ in 0..150 {
+            assert!(
+                monitor
+                    .read_changed(Some(0), || panic!("unchanged"))
+                    .is_none()
+            );
+        }
+        assert!(monitor.read_changed(Some(1), || sample("A")).is_none());
+        assert!(
+            monitor
+                .read_changed(Some(1), || panic!("same content"))
+                .is_none()
+        );
+        assert!(monitor.read_changed(Some(2), || sample("B")).is_some());
+    }
+
+    #[test]
+    fn transient_failure_is_retried_and_unavailable_revision_falls_back_to_hash() {
+        let mut monitor = ClipboardMonitor::default();
+        assert!(monitor.read_changed(Some(1), || None).is_none());
+        assert!(monitor.read_changed(Some(1), || sample("A")).is_some());
+        assert!(monitor.read_changed(None, || sample("A")).is_none());
+        assert!(monitor.read_changed(None, || sample("B")).is_some());
+        assert!(monitor.read_changed(Some(1), || sample("C")).is_some());
+    }
 }
