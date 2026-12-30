@@ -9,27 +9,27 @@ Everything you can do with the panel, the gesture, and the settings.
    the app you are working in keeps focus — the panel never activates. On
    Windows the panel takes focus while it is open and hands it back right
    before the paste.
-2. **Pick an item** with the arrow keys, a number key, or by typing to search.
-3. **Release `V`** (or `⌘` / `Ctrl`) to paste the selected item into the app
-   you were in.
-4. **Press `Esc`** instead to close the panel without pasting.
+2. **Select a clip** by hovering over a card or scrolling on it. The preview
+   follows the highlighted clip, even when the pointer stays still.
+3. **Release `V`** (or `⌘` / `Ctrl`) with the pointer over a card to paste
+   the highlighted clip. You can also click a card or press `Enter` after
+   selecting with the keyboard.
+4. **Cancel** with `Esc` or release in a gap or outside the cards.
 
-You can also click an item with the mouse to paste it directly.
+Use the sun and moon switch next to search to change the panel colors.
+Cliparo follows the system appearance until you choose a mode.
 
 ## Keyboard reference
 
-These keys work while the panel is open. On macOS you are still holding the
-combo — Cliparo strips the modifiers so letters and digits reach the search box
-normally. On Windows the modifiers stay physically held down, so letters do not
-reach the search box and the number shortcuts do not fire; use the arrows,
-`Enter`, or the mouse, or open the panel from the tray icon (no modifier held)
-to search normally.
+On macOS, Cliparo strips the shortcut modifiers so you can type to search.
+On Windows, use the top-row digits, arrows, or mouse while holding the
+shortcut. To search with ordinary text input, open the panel from the tray.
 
 | Key | Action |
 |---|---|
 | `←` `→` | Move selection one item left / right |
 | `↑` `↓` | Move selection one row up / down (5 columns per row) |
-| `1`–`9`, `0` | Jump to slot 1–10 (only while the search box is empty; macOS only) |
+| `1`–`9`, `0` | Jump to slots 1–10 while the search box is empty |
 | `Enter` | Paste the selected item |
 | `Esc` | Close the panel without pasting |
 | any letters | Type to search history (macOS only while the combo is held) |

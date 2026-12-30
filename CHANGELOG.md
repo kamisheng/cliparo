@@ -11,6 +11,47 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.4.0] - 2026-12-30
+
+### Changed
+- The search bar and up to ten clips float over the desktop. Cliparo uses
+  Liquid Glass on macOS 26 and later, vibrancy on older Macs, and Windows
+  Composition on Windows 11.
+- Use the sun and moon switch beside the search field to change the background
+  and text of the entire panel. Cliparo follows your system theme until you
+  choose one, then remembers your choice.
+- Scroll over a card to move the highlight and preview. Release `V` over a
+  card to paste the highlighted clip. Move into a gap or off the grid before
+  releasing to cancel. Keyboard users can confirm with `Enter`.
+- On Windows and macOS 26 or later, the edge of the original card stretches
+  toward the pointer, briefly joins the next card, then springs back. Thin
+  highlights follow the rounded corners. The panel respects reduced motion
+  and high contrast.
+
+### Fixed
+- Releasing `V` and Shift while holding Command or Ctrl no longer causes
+  the next ordinary paste to reopen the panel.
+- Windows now handles the wheel and number row while `Ctrl+Shift+V` is held.
+  The release check accounts for screen scaling and transparent corners.
+- Reopening the panel under a stationary pointer keeps the first clip selected.
+- Previews fit above or below the controls on small displays. Windows file
+  cards show the filename and keep the full path in the preview.
+
+## [v0.3.2] - 2026-12-25
+
+### Fixed
+- Windows: the watchdog now detects a release even if V was already up at the first poll. A new panel session supersedes the previous watch.
+- Windows: stale hook state after the release watchdog fired — when the system
+  bypassed the hook and key-ups never reached the callback, `COMBO_ACTIVE` and
+  the modifier tracking stayed set, so a later ordinary `Ctrl+V` was mistaken
+  for a fresh trigger and reopened the panel. The watchdog now clears that
+  state once it confirms the combo is released, and keeps waiting until the
+  combo has finished or the release is confirmed.
+- Windows: no more silent no-op injection into elevated windows — synthetic
+  `Ctrl+V` is swallowed by UIPI there, so Cliparo now checks the foreground
+  process elevation first, skips the injection and logs it, while the content
+  is still written to the clipboard for a manual paste.
+
 ## [v0.3.1] - 2026-12-25
 
 ### Fixed

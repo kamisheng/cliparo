@@ -24,8 +24,9 @@ If the panel opens but nothing pastes, see the next question.
 
 ## Releasing does not paste
 
-- Paste happens when you release **`V`** (or `⌘`). If you pressed `Esc`, or
-  clicked outside, the panel closes without pasting by design.
+- Keep the pointer over a card when releasing `V` or `⌘` / `Ctrl`. Releasing
+  in the gap between cards or outside them cancels the paste. Press `Enter`
+  to confirm a keyboard selection regardless of the pointer position.
 - A large image or file may take a moment to restore; the panel shows a loading
   state and ignores keys except `Esc` until it finishes.
 - Some apps (terminals with bracketed paste, remote desktops, apps running as a
@@ -88,10 +89,9 @@ arrangement and macOS version.
 
 ## Does it work on Windows or Linux?
 
-- **Windows:** supported. The `WH_KEYBOARD_LL` hook, the panel and the
-  `SendInput` paste injection are implemented. File tiles show the extension
-  instead of the system icon, and elevated (administrator) windows cannot
-  receive the synthetic paste.
+- **Windows 11 x64** supports the global shortcut, file icons, and automatic
+  paste. For an elevated target, Cliparo restores the clip to the clipboard
+  so you can paste it manually with `Ctrl+V`.
 - **Linux / Wayland:** not supported and not planned — global key interception
   is not feasible under the Wayland security model.
 

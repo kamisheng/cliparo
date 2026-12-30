@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, Size, WebviewUrl};
 
+pub mod glass;
+
 #[cfg(target_os = "macos")]
 use tauri_nspanel::{
     CollectionBehavior, ManagerExt, PanelBuilder, PanelLevel, StyleMask, tauri_panel,
@@ -117,12 +119,12 @@ pub const PANEL_HEIGHT: u32 = 642;
 /// 面板相对光标的偏移量（物理像素）
 const CURSOR_OFFSET: f64 = 12.0;
 
-/// 窗口内「标题 + 搜索框 + 十块」这组可见内容的左上角（逻辑像素，与 CSS 保持一致）
+/// 悬浮搜索栏和两排记录在舞台内的位置（逻辑像素，与 CSS 保持一致）
 const CONTENT_LEFT: f64 = 16.0;
-const CONTENT_TOP: f64 = 128.0;
-/// 这组可见内容的尺寸：宽 560（5×104 + 4×10），高 302（24 + 12 + 36 + 12 + 218）
+const CONTENT_TOP: f64 = 152.0;
+/// 宽 560（5×104 + 4×10），高 278（48 + 12 + 218）
 const CONTENT_W: f64 = 560.0;
-const CONTENT_H: f64 = 302.0;
+const CONTENT_H: f64 = 278.0;
 
 /// 面板是否已经真正显示；前端迟迟没响应时用兜底逻辑直接显示。
 static REVEALED: AtomicBool = AtomicBool::new(false);
@@ -142,7 +144,7 @@ pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
             )))
             .resizable(false)
             .transparent(true)
-            // 窗口整体透明：不铺玻璃底板，只让十块和预览浮在桌面上
+            // 系统阴影会覆盖整屏，局部阴影由前端绘制
             .has_shadow(false)
             // 层级压过普通窗口 / Dock / 菜单栏，保证打开期间一直在最上层；
             // 但仍低于系统输入法候选窗（PopUpMenu 级），否则中文输入候选会被盖住
@@ -180,6 +182,7 @@ pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
             .resizable(false)
             .decorations(false)
             .transparent(true)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .visible(false)
@@ -196,6 +199,7 @@ struct PanelFrame {
     h: f64,
     stage_x: f64,
     stage_y: f64,
+    work_area: [f64; 4],
 }
 
 /// 请求显示面板：先把（仍隐藏的）窗口铺满光标所在显示器，再通知前端刷新内容。
@@ -226,10 +230,10 @@ pub fn request_show(app: &AppHandle) {
             .map(|frame| (frame.stage_x, frame.stage_y))
             .unwrap_or((0.0, 0.0));
 
-        if let Some(frame) = frame {
-            if let Err(err) = apply_frame(&handle, &frame) {
-                eprintln!("[cliparo] 面板铺满屏幕失败: {err}");
-            }
+        if let Some(frame) = &frame
+            && let Err(err) = apply_frame(&handle, frame)
+        {
+            eprintln!("[cliparo] 面板铺满屏幕失败: {err}");
         }
 
         let _ = handle.emit(
@@ -238,6 +242,7 @@ pub fn request_show(app: &AppHandle) {
                 "trigger": "hotkey",
                 "stageX": stage_x,
                 "stageY": stage_y,
+                "workArea": frame.map(|frame| frame.work_area),
             }),
         );
     });
@@ -350,7 +355,13 @@ fn compute_frame(app: &AppHandle) -> Option<PanelFrame> {
     let cursor = app.cursor_position().ok()?;
 
     // monitor_from_point 在 macOS 上偶尔返回 None，改用显示器列表自己判断
-    let (left, top, width, height, scale) = screen_bounds_at(app, cursor.x, cursor.y)?;
+    let screen = screen_at(app, cursor.x, cursor.y)?;
+    let left = screen.position().x as f64;
+    let top = screen.position().y as f64;
+    let width = screen.size().width as f64;
+    let height = screen.size().height as f64;
+    let scale = screen.scale_factor();
+    let work = screen.work_area();
 
     // 舞台尺寸是逻辑像素，坐标是物理像素，统一换算到物理像素再比较
     let stage_w = PANEL_WIDTH as f64 * scale;
@@ -386,6 +397,13 @@ fn compute_frame(app: &AppHandle) -> Option<PanelFrame> {
         // 舞台偏移换算回逻辑像素，前端直接用 CSS left/top
         stage_x: (sx - left) / scale,
         stage_y: (sy - top) / scale,
+        // 窗口仍铺满屏幕，内容避开菜单栏、Dock 和任务栏。
+        work_area: [
+            (work.position.x as f64 - left) / scale,
+            (work.position.y as f64 - top) / scale,
+            work.size.width as f64 / scale,
+            work.size.height as f64 / scale,
+        ],
     })
 }
 
@@ -411,12 +429,11 @@ fn clamp(value: f64, min: f64, max: f64) -> f64 {
     value.max(min).min(max)
 }
 
-/// 返回包含 (x, y) 的显示器边界（物理像素）与缩放比。
-fn screen_bounds_at(app: &AppHandle, x: f64, y: f64) -> Option<(f64, f64, f64, f64, f64)> {
+fn screen_at(app: &AppHandle, x: f64, y: f64) -> Option<tauri::Monitor> {
     let monitors = app.available_monitors().unwrap_or_default();
     let primary = app.primary_monitor().ok().flatten();
 
-    let pick = monitors
+    monitors
         .iter()
         .find(|m| {
             let p = m.position();
@@ -426,15 +443,6 @@ fn screen_bounds_at(app: &AppHandle, x: f64, y: f64) -> Option<(f64, f64, f64, f
             x >= mx && x < mx + mw && y >= my && y < my + mh
         })
         .or(primary.as_ref())
-        .or_else(|| monitors.first())?;
-
-    let p = pick.position();
-    let s = pick.size();
-    Some((
-        p.x as f64,
-        p.y as f64,
-        s.width as f64,
-        s.height as f64,
-        pick.scale_factor(),
-    ))
+        .or_else(|| monitors.first())
+        .cloned()
 }

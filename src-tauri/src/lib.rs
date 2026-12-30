@@ -5,7 +5,7 @@ mod panel;
 mod paste;
 mod storage;
 
-use std::sync::atomic::AtomicI64;
+use std::sync::Mutex;
 
 use tauri::{
     AppHandle, Manager,
@@ -16,7 +16,7 @@ use tauri::{
 /// 全局共享状态。
 pub struct AppState {
     pub db: storage::Db,
-    pub selected_id: AtomicI64,
+    pub selection: Mutex<ipc::Selection>,
 }
 
 #[tauri::command]
@@ -55,6 +55,7 @@ pub fn run() {
             show_panel,
             reveal_panel,
             hide_panel,
+            panel::glass::sync_panel_glass,
             ipc::get_items,
             ipc::get_item_image,
             ipc::get_file_icon,
@@ -78,7 +79,7 @@ pub fn run() {
                 storage::Db::open(&data_dir.join("cliparo.db")).map_err(std::io::Error::other)?;
             app.manage(AppState {
                 db,
-                selected_id: AtomicI64::new(0),
+                selection: Mutex::default(),
             });
 
             setup_tray(app.handle())?;

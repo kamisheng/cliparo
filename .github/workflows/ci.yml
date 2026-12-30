@@ -27,10 +27,10 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
+      - run: node --test tests/panel-geometry.test.mjs
 
   rust:
     name: Rust check (macOS)
-    # Windows 后端实现后再加 windows-latest 矩阵
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +57,9 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Test input and release handling
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
 
   rust-windows:
     name: Rust check (Windows)
@@ -86,3 +89,6 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Test input and release handling
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked

@@ -30,6 +30,14 @@ pub fn paste_item(app: &AppHandle, item: &Item, payload: Option<&[u8]>) -> Resul
 
     std::thread::sleep(std::time::Duration::from_millis(120));
 
+    #[cfg(target_os = "windows")]
+    if foreground_is_elevated() {
+        // 管理员窗口会静默吞掉普通权限进程的合成按键（UIPI），发了也没用；
+        // 内容已经写进剪贴板，用户手动 Ctrl+V 仍可用。
+        eprintln!("[cliparo] 前台窗口以管理员权限运行，跳过合成粘贴（内容已在剪贴板）");
+        return Ok(());
+    }
+
     #[cfg(target_os = "macos")]
     synthesize_cmd_v()?;
 
@@ -149,6 +157,55 @@ pub fn release_combo_modifiers() {
     let inputs = [key_input(VK_SHIFT, true), key_input(VK_CONTROL, true)];
     if send_inputs(&inputs).is_err() {
         eprintln!("[cliparo] 还原修饰键状态失败");
+    }
+}
+
+/// 当前前台窗口所属进程是否以管理员权限提升运行。
+#[cfg(target_os = "windows")]
+fn foreground_is_elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let mut elevated = false;
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) != 0 {
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut size = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut core::ffi::c_void,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut size,
+            );
+            elevated = ok != 0 && elevation.TokenIsElevated != 0;
+            CloseHandle(token);
+        }
+        CloseHandle(process);
+        elevated
     }
 }
 

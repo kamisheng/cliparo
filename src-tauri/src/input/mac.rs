@@ -174,8 +174,9 @@ fn handle_event(
         );
     }
 
-    // 未触发时只认 Cmd+Shift+V 的 keydown，其余放行
-    if !COMBO_ACTIVE.load(Ordering::Relaxed) {
+    // 松开 V 后即使还按着 Cmd，下一次按键也要重新判断完整组合。
+    let active = COMBO_ACTIVE.load(Ordering::Relaxed);
+    if !active || !V_DOWN.load(Ordering::Relaxed) {
         if matches!(event_type, CGEventType::KeyDown) && keycode == KEY_V && cmd_down && shift_down
         {
             COMBO_ACTIVE.store(true, Ordering::Relaxed);
@@ -184,32 +185,26 @@ fn handle_event(
             let _ = tx.send(InputEvent::ShowPanel);
             return CallbackResult::Drop;
         }
-        return CallbackResult::Keep;
+        if !active
+            || !matches!(
+                keycode,
+                KEY_CMD | KEY_RIGHT_CMD | KEY_SHIFT | KEY_RIGHT_SHIFT
+            )
+        {
+            return CallbackResult::Keep;
+        }
     }
 
-    // 已触发：按住 V 开面板，松开 V 关闭并粘贴；期间 Cmd/Shift 事件全部吞掉
+    // 长按时忽略重复按下，松键时只确认一次。
     match keycode {
         KEY_V => {
-            match event_type {
-                CGEventType::KeyDown => {
-                    // 长按的 repeat 忽略；重新按下则再次打开
-                    if !V_DOWN.swap(true, Ordering::Relaxed) {
-                        PANEL_OPEN.store(true, Ordering::Relaxed);
-                        let _ = tx.send(InputEvent::ShowPanel);
-                    }
-                    CallbackResult::Drop
-                }
-                CGEventType::KeyUp => {
-                    if V_DOWN.swap(false, Ordering::Relaxed) {
-                        // 面板可能已被点击/Enter 关掉，此时不再重复粘贴
-                        if PANEL_OPEN.swap(false, Ordering::Relaxed) {
-                            let _ = tx.send(InputEvent::ConfirmPaste);
-                        }
-                    }
-                    CallbackResult::Drop
-                }
-                _ => CallbackResult::Drop,
+            if matches!(event_type, CGEventType::KeyUp)
+                && V_DOWN.swap(false, Ordering::Relaxed)
+                && PANEL_OPEN.swap(false, Ordering::Relaxed)
+            {
+                let _ = tx.send(release_event(event));
             }
+            CallbackResult::Drop
         }
         KEY_CMD | KEY_RIGHT_CMD => {
             // 兜底：面板还没关就松 Cmd，也确认粘贴；已经关过则不重复粘贴
@@ -217,7 +212,7 @@ fn handle_event(
                 COMBO_ACTIVE.store(false, Ordering::Relaxed);
                 V_DOWN.store(false, Ordering::Relaxed);
                 if PANEL_OPEN.swap(false, Ordering::Relaxed) {
-                    let _ = tx.send(InputEvent::ConfirmPaste);
+                    let _ = tx.send(release_event(event));
                 }
             }
             CallbackResult::Drop
@@ -242,4 +237,53 @@ fn handle_event(
 /// 去掉事件上的 Command / Shift 修饰，让字符按正常大小写进入搜索框。
 fn strip_combo_modifiers(event: &CGEvent, flags: CGEventFlags) {
     event.set_flags(flags & !(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagShift));
+}
+
+fn release_event(event: &CGEvent) -> InputEvent {
+    let point = event.location();
+    InputEvent::ReleaseAt(point.x, point.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InputEvent, KEY_CMD, KEY_SHIFT, KEY_V, handle_event};
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventType, CallbackResult};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+    use core_graphics::geometry::CGPoint;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn release_reports_the_pointer_once_and_leaves_regular_paste_alone() {
+        use CGEventType::{FlagsChanged, KeyDown, KeyUp};
+        let _guard = super::super::tests::PANEL_TEST.lock().unwrap();
+        let (tx, rx) = channel();
+        let command = CGEventFlags::CGEventFlagCommand;
+        let combo = command | CGEventFlags::CGEventFlagShift;
+        let outside = CGPoint::new(119.0, 145.0);
+        // 在进程内调用回调，不把测试按键发送给系统。
+        let key = |code, kind, flags| {
+            let source = CGEventSource::new(CGEventSourceStateID::Private).unwrap();
+            let event = CGEvent::new_keyboard_event(source, code, matches!(kind, KeyDown)).unwrap();
+            event.set_flags(flags);
+            event.set_location(outside);
+            handle_event(kind, &event, &tx)
+        };
+        for cmd_first in [false, true] {
+            assert!(matches!(key(KEY_V, KeyDown, combo), CallbackResult::Drop));
+            assert!(matches!(rx.try_recv(), Ok(InputEvent::ShowPanel)));
+            if cmd_first {
+                key(KEY_CMD, FlagsChanged, CGEventFlags::empty());
+                key(KEY_V, KeyUp, CGEventFlags::empty());
+            } else {
+                key(KEY_V, KeyUp, combo);
+                key(KEY_SHIFT, FlagsChanged, command);
+                assert!(matches!(key(KEY_V, KeyDown, command), CallbackResult::Keep));
+                assert!(matches!(key(KEY_V, KeyUp, command), CallbackResult::Keep));
+                key(KEY_CMD, FlagsChanged, CGEventFlags::empty());
+            }
+            assert!(matches!(rx.try_recv(), Ok(InputEvent::ReleaseAt(x, y))
+                if (x, y) == (outside.x, outside.y)));
+            assert!(rx.try_recv().is_err());
+        }
+    }
 }

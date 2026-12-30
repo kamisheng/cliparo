@@ -70,11 +70,27 @@ pub async fn get_items(
         .map_err(|err| err.to_string())
 }
 
-/// 前端选中变化时上报，后端在“松开 Cmd”时直接用这个 id，不依赖面板存活。
+#[derive(Clone, Copy, Default)]
+pub struct Selection {
+    pub item_id: i64,
+    pub card: Option<PointerCard>,
+}
+
+/// 鼠标下的卡片，坐标为 WebView 内的 CSS 像素。滚轮可以选中另一张卡片。
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerCard {
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub radius: f64,
+    pub viewport_width: f64,
+}
+
+/// 选中项和命中区域一起更新，松键时读取同一份状态。
 #[tauri::command]
-pub fn set_selection(state: State<'_, AppState>, item_id: i64) {
-    eprintln!("[cliparo] set_selection: item_id={item_id}");
-    state.selected_id.store(item_id, Ordering::Relaxed);
+pub fn set_selection(state: State<'_, AppState>, item_id: i64, card: Option<PointerCard>) {
+    *state.selection.lock().unwrap() = Selection { item_id, card };
 }
 
 /// 图片条目的缩略图/大图（data URL）。size 为目标边长，前端按需要传。
@@ -169,9 +185,8 @@ pub async fn paste_item(
     state: State<'_, AppState>,
     item_id: i64,
 ) -> Result<(), String> {
-    // 用户主动点了某个条目：撤销可能还在等待缩略图加载的「松手自动粘贴」，
-    // 否则加载结束后会再粘一次，变成双粘贴。
-    crate::input::cancel_pending_confirm();
+    // 点击或 Enter 已经确认，读大文件期间再松键也不能重复粘贴。
+    crate::input::mark_panel_closed();
 
     let (item, payload) = state
         .db
@@ -179,7 +194,10 @@ pub async fn paste_item(
         .map_err(|err| err.to_string())?
         .ok_or_else(|| format!("条目 {item_id} 不存在"))?;
 
-    state.selected_id.store(item_id, Ordering::Relaxed);
+    *state.selection.lock().unwrap() = Selection {
+        item_id,
+        card: None,
+    };
     let _ = state.db.mark_used(item_id);
 
     crate::paste::paste_item(&app, &item, payload.as_deref())

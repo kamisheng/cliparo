@@ -3,6 +3,10 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+  import { COLS, GAP, TILE, panelLayout, previewPosition } from "./geometry.js";
+  import ThemeSwitch from "./ThemeSwitch.svelte";
+  import { BLEED, REST, liquidCards, type Lens } from "./liquid";
+
   type Item = {
     id: number;
     kind: string;
@@ -23,12 +27,27 @@
     phase: "read" | "decode" | "done";
   };
 
-  const COLS = 5;
   /** 面板最多显示 10 条 */
   const MAX_ITEMS = 10;
-  /** 悬停预览正方形边长 */
-  const PREVIEW = 200;
+  let viewportWidth = $state(1280);
+  let viewportHeight = $state(800);
+  let reducedMotion = $state(false);
+  let reducedTransparency = $state(false);
+  let material = $state<"glass" | "blur" | "plain">("plain");
 
+  const themeKey = "cliparo.panel.theme";
+  let isWindows = $state(false);
+  let systemDark = $state(false);
+  let preferredTheme = $state<"light" | "dark" | null>(null);
+  const night = $derived(preferredTheme ? preferredTheme === "dark" : systemDark);
+
+  function toggleTheme() {
+    preferredTheme = night ? "light" : "dark";
+    localStorage.setItem(themeKey, preferredTheme);
+    focusSearch();
+  }
+
+  const liquid = $derived((isWindows || material === "glass") && !reducedTransparency);
   let items = $state<Item[]>([]);
   let query = $state("");
   let selected = $state(0);
@@ -36,9 +55,14 @@
   /** 内容舞台 */
   let stageEl = $state<HTMLElement | undefined>();
   /** 舞台在窗口内的逻辑偏移 */
+  type PanelPosition = {
+    stageX: number;
+    stageY: number;
+    workArea?: [number, number, number, number] | null;
+  };
+  let workArea = $state<PanelPosition["workArea"]>();
   let stageX = $state(0);
   let stageY = $state(0);
-  let tileEls: (HTMLElement | undefined)[] = [];
   /** 面板是否已显示 */
   let shown = $state(false);
   /** 首次拉取数据期间显示骨架屏 */
@@ -50,9 +74,14 @@
   /** 悬停大图取不到 */
   let previewFailed = $state(false);
 
+  let pointedItemId = $state<number | null>(null);
+  let wheelDistance = 0;
+  let lastWheel = 0;
+  let lastWheelStep = 0;
   let hoverId = $state<number | null>(null);
-  let cardStyle = $state("");
-  let cardEdge = $state<"top" | "bottom">("top");
+  const layout = $derived(panelLayout(viewportWidth, viewportHeight, stageX, stageY, workArea));
+  const hoverIndex = $derived(items.findIndex((item) => item.id === hoverId));
+  const card = $derived(previewPosition(hoverIndex, layout.preview));
   let thumbs = $state<Record<number, string>>({});
   /** 文件图标，key 为文件路径 */
   let fileIcons = $state<Record<string, string>>({});
@@ -67,6 +96,7 @@
   /** 后端已收到松手但缩略图还没加载完 */
   let awaitingPaste = $state(false);
   let bigImage = $state<string | null>(null);
+  let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   /** 文本大预览节点 */
   let pvTextEl = $state<HTMLDivElement | undefined>();
@@ -111,10 +141,69 @@
     const indeterminate = decoding || total === 0;
     return { pct, indeterminate, decoding };
   });
-  /** 面板根节点样式：噪声贴图 + 舞台偏移 */
-  const panelStyle = $derived(
-    `${noiseTex ? `--tex:url("${noiseTex}");` : ""}--stage-x:${stageX}px;--stage-y:${stageY}px;`,
-  );
+
+  // 每次布局只测量一次静止的点击区域。动画只更新正在变形的玻璃，
+  // 上一帧未完成时合并中间帧，避免原生层排队追赶卡片。
+  const glassLayout = $derived({
+    layout,
+    viewportWidth,
+    count: loading ? MAX_ITEMS : items.length,
+    preview: overlayOn ? "progress" : hoverIndex,
+    plain: reducedTransparency,
+    liquid,
+  });
+  let glassUpdate = Promise.resolve();
+  let lenses = new Map<HTMLElement, Lens>();
+  let refreshGlass: (() => void) | undefined;
+
+  function syncLenses(next: Map<HTMLElement, Lens>) {
+    lenses = next;
+    refreshGlass?.();
+  }
+
+  $effect(() => {
+    const root = stageEl;
+    if (!root || (!loading && !shown)) return;
+    const frame = glassLayout;
+    const scale = frame.layout.scale;
+    const elements = frame.plain ? [] : root.querySelectorAll<HTMLElement>("[data-glass]");
+    const slots = Array.from(elements, (el) => ({ el, rect: el.getBoundingClientRect() }));
+    let stale = false, queued = false;
+    refreshGlass = () => {
+      if (queued) return;
+      queued = true;
+      glassUpdate = glassUpdate.then(async () => {
+        queued = false;
+        if (stale) return;
+        const panes = slots.map(({ el, rect }) => {
+          const lens = frame.liquid ? lenses.get(el) : undefined;
+          const width = lens ? lens.width * scale : rect.width;
+          const height = lens ? lens.height * scale : rect.height;
+          const radius = Math.min((lens?.radius ?? Number(el.dataset.glass)) * scale, width / 2, height / 2);
+          const x = Math.max(0, rect.x + (lens?.x ?? 0) * scale);
+          const y = Math.max(0, rect.y + (lens?.y ?? 0) * scale);
+          return { x, y, width, height, radius };
+        });
+        const applied = await invoke<typeof material>("sync_panel_glass", {
+          panes,
+          viewportWidth: frame.viewportWidth,
+        }).catch(() => "plain" as const);
+        if (!stale) material = applied;
+      });
+    };
+    refreshGlass();
+    return () => { stale = true; refreshGlass = undefined; };
+  });
+
+  function reflect(event: PointerEvent) {
+    if (reducedMotion || reducedTransparency) return;
+    const el = event.currentTarget as HTMLElement;
+    const rect = el.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width;
+    const y = (event.clientY - rect.top) / rect.height;
+    el.style.setProperty("--light-x", x * 100 + "%");
+    el.style.setProperty("--light-y", y * 100 + "%");
+  }
 
   let unlisteners: UnlistenFn[] = [];
   let loadSeq = 0;
@@ -193,6 +282,11 @@
         limit: MAX_ITEMS,
       });
       if (seq !== loadSeq) return;
+      const pointerIndex = items.findIndex((item) => item.id === pointedItemId);
+      const moved = pointerIndex >= 0 && next[pointerIndex]?.id !== pointedItemId;
+      if (moved || (hoverId != null && !next.some((item) => item.id === hoverId))) {
+        onLeave();
+      }
       items = next;
 
       let index = 0;
@@ -341,7 +435,7 @@
 
   function fileName(item: Item): string {
     const path = filePath(item);
-    return path.split("/").pop() || path;
+    return path.split(/[\\/]/).pop() || path;
   }
 
   function fileExt(item: Item): string {
@@ -390,8 +484,17 @@
   }
 
   function reportSelection() {
-    const item = items[selected];
-    void invoke("set_selection", { itemId: item ? item.id : 0 });
+    // 滚轮选中的条目可以和鼠标下的卡片不同。松键时两者必须同时有效。
+    const slot = shown && !loading && !overlayOn && pointedItemId != null
+      ? document.getElementById(`clip-${pointedItemId}`)
+      : null;
+    let card = null;
+    if (slot) {
+      const { x, y, width } = slot.getBoundingClientRect();
+      const radius = Number(slot.dataset.glass) * layout.scale;
+      card = { x, y, size: width, radius, viewportWidth };
+    }
+    void invoke("set_selection", { itemId: items[selected]?.id ?? 0, card });
   }
 
   function select(index: number) {
@@ -402,10 +505,17 @@
     reportSelection();
   }
 
+  function closePanel() {
+    resetPanel();
+    void invoke("hide_panel");
+  }
+
   async function paste(item: Item | undefined) {
-    if (!item) return;
+    if (!item || overlayOn) return;
+    const seq = showSeq;
     try {
       await invoke("paste_item", { itemId: item.id });
+      if (seq === showSeq) resetPanel();
     } catch (err) {
       console.error("粘贴失败", err);
     }
@@ -413,6 +523,7 @@
 
   async function togglePin(item: Item, event: MouseEvent) {
     event.stopPropagation();
+    onLeave();
     try {
       await invoke("pin_item", { itemId: item.id, pinned: !item.pinned });
       await load(query, item.id);
@@ -422,13 +533,16 @@
   }
 
   function onTileKeydown(event: KeyboardEvent, item: Item) {
+    if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
+      event.stopPropagation();
       event.preventDefault();
       void paste(item);
     }
   }
 
   function onSearchInput() {
+    onLeave();
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       void load(query, items[selected]?.id);
@@ -448,9 +562,17 @@
     // 等大文件加载/粘贴期间锁住面板：只允许 Esc 取消，其余按键一律吞掉
     if (awaitingPaste) {
       event.preventDefault();
-      if (event.key === "Escape") void invoke("hide_panel");
+      if (event.key === "Escape") closePanel();
       return;
     }
+
+    if (event.isComposing || event.defaultPrevented) return;
+    if (event.target instanceof HTMLButtonElement && ["Enter", " "].includes(event.key)) return;
+    // Windows 仍按着 Ctrl+Shift 时，数字键的 key 是符号，按物理键位选卡。
+    const comboDigit = isWindows && event.ctrlKey && event.shiftKey && !event.altKey
+      && /^Digit[0-9]$/.test(event.code);
+    const digit = comboDigit ? event.code.slice(-1) : event.key;
+    if (event.key.startsWith("Arrow") || /^[0-9]$/.test(digit)) hidePreview();
 
     // 按住热键时系统自动重复可能绕过全局钩子直接落到面板，吞掉触发组合键，
     // 避免 WebView 把它当成粘贴写进搜索框
@@ -468,7 +590,7 @@
     switch (event.key) {
       case "Escape":
         event.preventDefault();
-        void invoke("hide_panel");
+        closePanel();
         return;
       case "ArrowRight":
         event.preventDefault();
@@ -492,8 +614,8 @@
         return;
     }
 
-    if (!meta && query === "" && /^[0-9]$/.test(event.key)) {
-      const number = Number(event.key);
+    if ((!meta || comboDigit) && query === "" && /^[0-9]$/.test(digit)) {
+      const number = Number(digit);
       const index = number === 0 ? 9 : number - 1;
       if (index < items.length) {
         event.preventDefault();
@@ -502,10 +624,60 @@
     }
   }
 
-  /** 悬停：记录当前方块，并计算预览大块的位置。 */
-  function onHover(item: Item, index: number) {
+  /** 窗口出现或结果重排时也会触发 mouseenter，实际移动指针后再切换粘贴目标。 */
+  function onTileMove(event: PointerEvent, item: Item, index: number) {
+    if (overlayOn) return;
+    if (!liquid) reflect(event);
+    if (pointedItemId === item.id) return;
+    pointedItemId = item.id;
     cancelLeave();
-    select(index);
+    selected = index;
+    reportSelection();
+    schedulePreview(item);
+  }
+
+  function onTileWheel(event: WheelEvent, item: Item, index: number) {
+    // 按住 Ctrl+Shift+V 滚动时，WebView2 会同时报告 Ctrl 和 Shift。
+    if (overlayOn || loading || (event.ctrlKey && !isWindows)) return;
+    // WebKit 可能把惯性滚动继续发给手势开始时的卡片。
+    const slot = event.currentTarget as HTMLElement;
+    if (!slot.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
+    // 按住 Shift 时，部分鼠标把纵向滚动送到横轴。
+    const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    if (!delta) return;
+    event.preventDefault();
+    if (pointedItemId !== item.id) {
+      pointedItemId = item.id;
+      cancelLeave();
+      selected = index;
+      reportSelection();
+    }
+    const now = event.timeStamp;
+    if (now - lastWheel > 160 || delta * wheelDistance < 0) wheelDistance = 0;
+    lastWheel = now;
+    wheelDistance += delta;
+    // 鼠标的一格只走一张。触控板的细小位移先累积，避免惯性瞬间扫完整行。
+    const fineScroll = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL && Math.abs(delta) < 50;
+    if (fineScroll && (Math.abs(wheelDistance) < 20 || (lastWheelStep && now - lastWheelStep < 75))) {
+      return;
+    }
+    wheelDistance = 0;
+    lastWheelStep = now;
+    select(selected + Math.sign(delta));
+    const target = items[selected];
+    if (hoverId !== target.id) hidePreview();
+    schedulePreview(target);
+  }
+
+  function schedulePreview(item: Item) {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    if (hoverId === item.id) return;
+    const delay = hoverId == null ? 105 : 45;
+    hoverTimer = setTimeout(() => showPreview(item), delay);
+  }
+
+  function showPreview(item: Item) {
+    if (overlayOn || items[selected]?.id !== item.id) return;
     hoverId = item.id;
     previewFailed = false;
     resetPreviewGesture();
@@ -532,53 +704,34 @@
     } else {
       bigImage = null;
     }
-
-    positionCard(index);
   }
 
-  /**
-   * 计算「贴边展开」的正方形预览：
-   * - 上排方块：大正方形从面板顶边向下展开
-   * - 下排方块：大正方形从面板底边向上展开
-   * 水平方向以触发方块为中心，缩放锚点也跟着放在方块对应的横向位置。
-   */
-  function positionCard(index: number) {
-    const tile = tileEls[index];
-    const stage = stageEl;
-    if (!tile || !stage) return;
-
-    const pr = stage.getBoundingClientRect();
-    const tr = tile.getBoundingClientRect();
-    const panelW = pr.width;
-    const centerX = tr.left + tr.width / 2 - pr.left;
-
-    // 正方形居中于方块，并夹在面板内，避免贴到圆角
-    const left = Math.max(
-      8,
-      Math.min(panelW - PREVIEW - 8, centerX - PREVIEW / 2),
-    );
-    const originX = (((centerX - left) / PREVIEW) * 100).toFixed(2);
-
-    const row = Math.floor(index / COLS);
-    cardEdge = row === 0 ? "top" : "bottom";
-
-    cardStyle = `left:${left.toFixed(2)}px; --ox:${originX}%;`;
-  }
-
-  function onLeave() {
+  function hidePreview() {
+    if (hoverTimer) clearTimeout(hoverTimer);
     cancelLeave();
     hoverId = null;
     bigImage = null;
     resetPreviewGesture();
   }
 
+  function clearPointer() {
+    if (pointedItemId == null) return;
+    pointedItemId = null;
+    wheelDistance = lastWheel = lastWheelStep = 0;
+    reportSelection();
+  }
+
+  function onLeave() {
+    clearPointer();
+    hidePreview();
+  }
+
   /** 离开方块/大块后延迟收起，留出鼠标移进大块的时间，避免中途闪一下消失。 */
   function scheduleLeave() {
+    clearPointer();
     cancelLeave();
-    leaveTimer = setTimeout(() => {
-      hoverId = null;
-      bigImage = null;
-    }, 180);
+    if (hoverTimer) clearTimeout(hoverTimer);
+    leaveTimer = setTimeout(onLeave, 240);
   }
 
   function cancelLeave() {
@@ -592,9 +745,10 @@
    * 打开面板：先把骨架屏画出来并立刻显示窗口，数据回来后再换成真实条目。
    * 这样哪怕查库/缩略图慢，用户按下快捷键也能马上看到反馈，而不是干等。
    */
-  async function handleShow(payload?: { stageX?: number; stageY?: number }) {
+  async function handleShow(payload: PanelPosition) {
     const seq = ++showSeq;
     // 窗口已铺满整屏，舞台按后端算好的鼠标位置摆放
+    workArea = payload?.workArea;
     stageX = payload?.stageX ?? 0;
     stageY = payload?.stageY ?? 0;
     shown = false;
@@ -602,8 +756,7 @@
     previewFailed = false;
     awaitingPaste = false;
     query = "";
-    hoverId = null;
-    bigImage = null;
+    onLeave();
     // 与后端同步清零：上一轮可能在页面刷新/中断时留下了未归零的计数
     pendingFileLoads = 0;
     reportPendingLoads();
@@ -616,6 +769,7 @@
     if (seq !== showSeq) return;
 
     await invoke("reveal_panel");
+    if (seq !== showSeq) return;
     shown = true;
     focusSearch();
 
@@ -722,7 +876,15 @@
   /** 文本预览的滚动：能滚就交给原生滚动，滚到头或内容填满时拉出回弹位移 */
   function onPreviewWheel(event: WheelEvent) {
     const el = pvTextEl;
-    if (!el || event.ctrlKey) return;
+    if (!el) return;
+    if (isWindows && event.ctrlKey) {
+      // 让预览正文滚动，避免整个 WebView 随 Ctrl+滚轮缩放。
+      event.preventDefault();
+      const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+      el.scrollTop += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? delta * 16 : delta;
+      return;
+    }
+    if (event.ctrlKey || reducedMotion) return;
     const delta =
       event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY * 16 : event.deltaY;
     if (delta === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
@@ -761,26 +923,61 @@
     schedulePreviewFrame();
   }
 
+  function resetPanel() {
+    ++showSeq;
+    ++loadSeq;
+    shown = false;
+    loading = false;
+    awaitingPaste = false;
+    searchEl?.blur();
+    query = "";
+    if (debounceTimer) clearTimeout(debounceTimer);
+    if (focusTimer) clearTimeout(focusTimer);
+    onLeave();
+  }
+
+  onMount(() => {
+    isWindows = navigator.platform.startsWith("Win");
+    const saved = localStorage.getItem(themeKey);
+    if (saved === "light" || saved === "dark") preferredTheme = saved;
+    const appearance = matchMedia("(prefers-color-scheme: dark)");
+    const motion = matchMedia("(prefers-reduced-motion: reduce)");
+    const plain = matchMedia(
+      "(prefers-reduced-transparency: reduce), (forced-colors: active), (prefers-contrast: more)",
+    );
+    function update() {
+      systemDark = appearance.matches;
+      reducedMotion = motion.matches;
+      reducedTransparency = plain.matches;
+      if (reducedMotion) resetPreviewGesture();
+    }
+    update();
+    appearance.addEventListener("change", update);
+    motion.addEventListener("change", update);
+    plain.addEventListener("change", update);
+    return () => {
+      appearance.removeEventListener("change", update);
+      motion.removeEventListener("change", update);
+      plain.removeEventListener("change", update);
+    };
+  });
+
   onMount(async () => {
     noiseTex = makeNoiseTexture();
     unlisteners.push(
-      await listen<{ stageX: number; stageY: number }>(
+      await listen<PanelPosition>(
         "clip://show-panel",
         (event) => handleShow(event.payload),
       ),
     );
     unlisteners.push(
-      await listen("clip://hide-panel", () => {
-        awaitingPaste = false;
-        searchEl?.blur();
-        // 窗口关闭后搜索内容自动清空，下次打开是干净的
-        query = "";
-        onLeave();
-      }),
+      await listen("clip://hide-panel", resetPanel),
+      await listen("clip://confirm-paste", resetPanel),
     );
     unlisteners.push(
       await listen("clip://awaiting-paste", () => {
         // 后端已收到松手，但缩略图还在加载：切到居中加载遮罩，加载完会自动粘贴并关面板
+        onLeave();
         awaitingPaste = true;
       }),
     );
@@ -818,1108 +1015,1439 @@
     window.removeEventListener("focus", focusSearch);
     if (debounceTimer) clearTimeout(debounceTimer);
     if (focusTimer) clearTimeout(focusTimer);
-    if (leaveTimer) clearTimeout(leaveTimer);
-    resetPreviewPull();
+    onLeave();
   });
 </script>
 
-<main
-  class="panel"
-  class:shown
-  class:busy={overlayOn}
-  class:cover-top={hovered !== null && cardEdge === "top"}
-  style={panelStyle}
->
-  <div class="stage" bind:this={stageEl}>
-  <header>
-    <div class="brand">
-      <span class="mark">C</span>
-      <h1>Cliparo</h1>
-      <span class="count">{loading ? "载入中" : items.length}</span>
-    </div>
-    <span class="hint"><kbd>Esc</kbd></span>
-  </header>
+<svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} />
 
-  <div class="search-wrap">
-    <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="7" cy="7" r="4.5" />
-      <path d="M10.5 10.5 14 14" />
-    </svg>
-    <input
-      bind:this={searchEl}
-      bind:value={query}
-      oninput={onSearchInput}
-      class="search"
-      placeholder="搜索剪贴板历史"
-      spellcheck="false"
-      autocomplete="off"
-    />
-    {#if query}
-      <button
-        class="search-clear"
-        title="清空搜索"
-        aria-label="清空搜索"
-        onclick={clearQuery}
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
-        </svg>
-      </button>
-    {/if}
-  </div>
-
-  <div class="grid" role="listbox" aria-label="剪贴板历史">
-    {#if loading}
-      {#each Array.from({ length: 10 }) as _, index (index)}
-        <div
-          class="tile skeleton"
-          style={`--d:${index}`}
-          aria-hidden="true"
-        ></div>
-      {/each}
-    {:else}
-      {#each items as item, index (item.id)}
-        <div
-          class="tile"
-          class:selected={index === selected}
-          class:media={item.kind === "image" || hasImagePreview(item)}
-          style={`--d:${index}`}
-          role="option"
-          aria-selected={index === selected}
-          tabindex="-1"
-          bind:this={tileEls[index]}
-          onclick={() => paste(item)}
-          onkeydown={(event) => onTileKeydown(event, item)}
-          onmouseenter={() => onHover(item, index)}
-          onmouseleave={scheduleLeave}
-        >
-          <div class="tile-body">
-            {#if item.kind === "image"}
-              {#if thumbs[item.id]}
-                <img class="tile-img" src={thumbs[item.id]} alt="" />
-              {:else if thumbMiss[item.id]}
-                <span class="tile-img placeholder">图片</span>
-              {:else}
-                <span class="tile-img sk-img" aria-hidden="true"></span>
-              {/if}
-            {:else if hasImagePreview(item)}
-              <img class="tile-img" src={fileImages[filePath(item)]} alt="" />
-            {:else if item.kind === "files"}
-              <div class="file-tile">
-                <div class="file-icon">
-                  {#if fileIcons[filePath(item)]}
-                    <img src={fileIcons[filePath(item)]} alt="" />
-                  {:else}
-                    <span class="file-ext">{fileExt(item) || "FILE"}</span>
-                  {/if}
-                </div>
-                <span class="file-name">{fileName(item)}</span>
-                <span class="file-type">{fileMetaText(item)}</span>
-              </div>
-            {:else}
-              <span class="tile-text">{item.preview || item.text}</span>
+<main class="panel" class:night class:liquid class:shown data-material={material} class:busy={overlayOn}>
+  <div
+    class="stage"
+    bind:this={stageEl}
+    style:left={layout.x + "px"}
+    style:top={layout.y + "px"}
+    style:transform={`scale(${layout.scale})`}
+    style:--tile={TILE + "px"}
+    style:--gap={GAP + "px"}
+    style:--bleed={BLEED + "px"}
+    style:--tex={noiseTex ? `url("${noiseTex}")` : "none"}
+  >
+    <div class="history" inert={overlayOn}>
+      <header data-glass="24">
+        <div class="toolbar glass">
+          <div class="brand">
+            <img src="/favicon.png" alt="" width="28" height="28" />
+            <h1>Cliparo</h1>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="8.5" cy="8.5" r="5.9" />
+              <path d="m13 13 4.4 4.4" />
+            </svg>
+            <input
+              bind:this={searchEl}
+              bind:value={query}
+              oninput={onSearchInput}
+              class="search"
+              role="combobox"
+              aria-label="搜索剪贴板历史"
+              aria-controls="history"
+              aria-expanded="true"
+              aria-activedescendant={!loading && items[selected] ? `clip-${items[selected].id}` : undefined}
+              placeholder="搜索剪贴板历史"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            {#if query}
+              <button class="search-clear" title="清空搜索" aria-label="清空搜索" onclick={clearQuery}>
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+                </svg>
+              </button>
             {/if}
           </div>
-
-          {#if progressOf(item)}
-            <span
-              class="file-progress"
-              class:indeterminate={progressOf(item)?.phase === "decode"}
-            >
-              <span class="fp-fill" style={progressStyle(item)}></span>
-            </span>
-          {/if}
-
-          <div class="tile-caption">
-            <span class="cap-time">{relativeTime(item.createdAt)}</span>
-            {#if item.pinned}
-              <svg class="cap-pin" viewBox="0 0 16 16" aria-label="已固定">
-                <path d="M9.5 1.5 14.5 6.5 12.8 8.2 11.6 7 7.9 10.7 8.4 13.4 7 14.8 1.2 9 2.6 7.6 5.3 8.1 9 4.4 7.8 3.2Z" />
-              </svg>
-            {/if}
-          </div>
-
-          <div class="tile-actions">
-            <button
-              class="icon-btn"
-              title={item.pinned ? "取消固定" : "固定"}
-              onclick={(event) => togglePin(item, event)}
-            >
-              <svg viewBox="0 0 16 16" class:on={item.pinned}>
-                <path d="M9.5 1.5 14.5 6.5 12.8 8.2 11.6 7 7.9 10.7 8.4 13.4 7 14.8 1.2 9 2.6 7.6 5.3 8.1 9 4.4 7.8 3.2Z" />
-              </svg>
-            </button>
-          </div>
+          <span class="count" aria-live="polite">{loading ? "载入中" : `${items.length} 条`}</span>
+          <ThemeSwitch {night} toggle={toggleTheme} />
+          <button class="escape" aria-label="关闭面板" title="关闭面板 (Esc)" onclick={closePanel}>Esc</button>
         </div>
-      {:else}
-        <div class="empty">
-          {#if query}
-            没有匹配「{query}」的记录
-          {:else}
-            复制点什么，历史会出现在这里
-          {/if}
-        </div>
-      {/each}
-    {/if}
-  </div>
+      </header>
 
-  {#if hovered}
-    {#key hovered.id}
       <div
-        class="preview"
-        class:edge-top={cardEdge === "top"}
-        class:edge-bottom={cardEdge === "bottom"}
-        style={cardStyle}
-        aria-hidden="true"
-        onmouseenter={cancelLeave}
-        onmouseleave={scheduleLeave}
+        class="grid"
+        id="history"
+        role="listbox"
+        aria-label="剪贴板历史"
+        aria-busy={loading}
+        use:liquidCards={{
+          ids: items.map(item => item.id),
+          index: selected,
+          enabled: liquid && shown && !loading && !reducedMotion && !overlayOn,
+          sync: syncLenses,
+        }}
       >
-        {#if hovered.kind === "image" || hasImagePreview(hovered)}
-          <div class="pv-media">
-            {#if bigImage}
-              <img src={bigImage} alt="" />
-            {:else if previewFailed}
-              <span class="preview-loading">无法预览</span>
-            {:else}
-              <span class="sk-fill" aria-hidden="true"></span>
-              <span class="preview-loading">载入中…</span>
-            {/if}
-          </div>
-        {:else if hovered.kind === "files"}
-          <div class="preview-file">
-            <div class="pv-file-icon">
-              {#if fileIcons[filePath(hovered)]}
-                <img src={fileIcons[filePath(hovered)]} alt="" />
-              {:else}
-                <span class="file-ext">{fileExt(hovered) || "FILE"}</span>
-              {/if}
+        {#if liquid}
+          <svg width="0" height="0" class="optics" aria-hidden="true">
+            <defs>
+              <radialGradient id="reflection" gradientUnits="userSpaceOnUse">
+                <stop stop-color="white" />
+                <stop offset=".43" stop-color="#f4fcff" stop-opacity=".75" />
+                <stop offset="1" stop-color="#c6e6ff" stop-opacity="0" />
+              </radialGradient>
+              <linearGradient id="lip-depth" x2="43%" y2="100%">
+                <stop stop-color="var(--ring)" stop-opacity=".15" />
+                <stop offset=".18" stop-color="var(--ring)" stop-opacity=".93" />
+                <stop offset=".46" stop-color="var(--ring)" stop-opacity=".29" />
+                <stop offset=".72" stop-color="var(--ring)" stop-opacity=".96" />
+                <stop offset=".97" stop-color="var(--ring)" stop-opacity=".15" />
+              </linearGradient>
+              <linearGradient id="lip-light" x2="88%" y2="100%">
+                <stop stop-color="white" stop-opacity=".48" />
+                <stop offset=".09" stop-color="white" />
+                <stop offset=".145" stop-color="#f5fcff" stop-opacity=".72" />
+                <stop offset=".24" stop-color="#d7edff" stop-opacity=".12" />
+                <stop offset=".43" stop-color="#deefff" stop-opacity="0" />
+                <stop offset=".63" stop-color="#c0ddff" stop-opacity=".05" />
+                <stop offset=".77" stop-color="#c0deff" stop-opacity=".18" />
+                <stop offset=".87" stop-color="#edfaff" stop-opacity=".78" />
+                <stop offset=".91" stop-color="white" />
+                <stop offset="1" stop-color="#e4f3ff" stop-opacity=".1" />
+              </linearGradient>
+            </defs>
+          </svg>
+        {/if}
+        {#if loading}
+          {#each Array.from({ length: MAX_ITEMS }) as _, index (index)}
+            <div class="slot" data-glass={liquid ? 25 : 22} aria-hidden="true">
+              <div class="tile glass skeleton" style:--d={index}></div>
             </div>
-            <span class="pv-file-name">{fileName(hovered)}</span>
-            <span class="pv-file-type">{fileMetaText(hovered)}</span>
-            <span class="pv-file-path">{filePath(hovered)}</span>
-          </div>
-          {#if progressOf(hovered)}
-            <span
-              class="file-progress"
-              class:indeterminate={progressOf(hovered)?.phase === "decode"}
-            >
-              <span class="fp-fill" style={progressStyle(hovered)}></span>
-            </span>
-          {/if}
+          {/each}
         {:else}
-          <div
-            class="preview-text"
-            bind:this={pvTextEl}
-            onwheel={onPreviewWheel}
-            style={pvPull
-              ? `transform:translate3d(0,${pvPull.toFixed(2)}px,0)`
-              : undefined}
-          >{previewText(hovered)}</div>
+          {#each items as item, index (item.id)}
+            <div
+              class="slot"
+              class:selected={index === selected}
+              class:pointed={pointedItemId === item.id && index === selected}
+              data-glass={liquid ? 25 : 22}
+              role="option"
+              id={`clip-${item.id}`}
+              aria-label={item.kind === "files" ? fileName(item) : item.preview || item.text}
+              aria-selected={index === selected}
+              tabindex="-1"
+              onclick={() => paste(item)}
+              onkeydown={(event) => onTileKeydown(event, item)}
+              onpointermove={(event) => onTileMove(event, item, index)}
+              onwheel={(event) => onTileWheel(event, item, index)}
+              onmouseleave={scheduleLeave}
+            >
+              <div class="tile glass" class:media={item.kind === "image" || hasImagePreview(item)} style:--d={index}>
+                <div class="face">
+                  <div class="tile-body">
+                    {#if item.kind === "image"}
+                      {#if thumbs[item.id]}
+                        <img class="tile-img" src={thumbs[item.id]} alt="" />
+                      {:else if thumbMiss[item.id]}
+                        <span class="tile-img placeholder">图片</span>
+                      {:else}
+                        <span class="tile-img sk-img" aria-hidden="true"></span>
+                      {/if}
+                    {:else if hasImagePreview(item)}
+                      <img class="tile-img" src={fileImages[filePath(item)]} alt="" />
+                    {:else if item.kind === "files"}
+                      <div class="file-tile">
+                        <div class="file-icon">
+                          {#if fileIcons[filePath(item)]}
+                            <img src={fileIcons[filePath(item)]} alt="" />
+                          {:else}
+                            <span class="file-ext">{fileExt(item) || "FILE"}</span>
+                          {/if}
+                        </div>
+                        <span class="file-name">{fileName(item)}</span>
+                        {#if progressOf(item) || fileCount(item) > 1}
+                          <span class="file-type">{fileMetaText(item)}</span>
+                        {/if}
+                      </div>
+                    {:else}
+                      <span class="tile-text" dir="auto">{item.preview || item.text}</span>
+                    {/if}
+                  </div>
+
+                  {#if progressOf(item)}
+                    <span class="file-progress" class:indeterminate={progressOf(item)?.phase === "decode"}>
+                      <span class="fp-fill" style={progressStyle(item)}></span>
+                    </span>
+                  {/if}
+
+                  <div class="tile-caption">
+                    <kbd aria-hidden="true">{(index + 1) % 10}</kbd>
+                    <span class="cap-time">{relativeTime(item.createdAt)}</span>
+                    <button
+                      class="pin"
+                      class:pinned={item.pinned}
+                      aria-pressed={item.pinned}
+                      aria-label={item.pinned ? "取消固定" : "固定"}
+                      title={item.pinned ? "取消固定" : "固定"}
+                      onclick={(event) => togglePin(item, event)}
+                    >
+                      <svg viewBox="0 0 20 20" aria-hidden="true">
+                        <path d="m10.8 2.1 7.1 7.1-2 1.5-1.3-.4-4.1 4.1.1 2-1.2 1.2-7-7 1.2-1.2 2 .1 4.1-4.1-.4-1.3zM5.9 14.1l-3.7 3.7" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+                {#if liquid}
+                  <svg class="prism" viewBox={`${BLEED} ${BLEED} ${TILE} ${TILE}`} aria-hidden="true" fill="none">
+                    <defs>
+                      <path id={`lip-${item.id}`} d={REST} />
+                      <radialGradient class="pointer-light" id={`light-${item.id}`} href="#reflection" r="54" />
+                      <radialGradient class="pull-light" id={`pull-${item.id}`} href="#reflection" r="28" />
+                    </defs>
+                    <use class="caustic" href={`#lip-${item.id}`} />
+                    <use class="lip" href={`#lip-${item.id}`} />
+                    <use class="glint" href={`#lip-${item.id}`} />
+                    <use class="shine" href={`#lip-${item.id}`} stroke={`url(#light-${item.id})`} />
+                    <use class="flare" href={`#lip-${item.id}`} stroke={`url(#pull-${item.id})`} />
+                  </svg>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <div class="empty" data-glass="22">
+              <div class="glass empty-body" role="status">
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  {#if query}
+                    <circle cx="10" cy="10" r="7" />
+                    <path d="m15 15 6 6M7 10h6" />
+                  {:else}
+                    <rect x="8" y="2" width="8" height="4" rx="2" />
+                    <path d="M8 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2M9 12h6M9 16h4" />
+                  {/if}
+                </svg>
+                {query ? "没有匹配的记录" : "复制的内容会显示在这里"}
+              </div>
+            </div>
+          {/each}
+          {#if items.length && !liquid}
+            <div
+              class="selection"
+              aria-hidden="true"
+              style:transform={`translate3d(${(selected % COLS) * (TILE + GAP)}px, ${Math.floor(selected / COLS) * (TILE + GAP)}px, 0)`}
+            >
+              {#key selected}<span></span>{/key}
+            </div>
+          {/if}
         {/if}
       </div>
-    {/key}
-  {/if}
-  </div>
-
-  {#if overlayOn}
-    <div class="load-overlay" aria-live="polite" aria-busy="true">
-      <div class="load-card">
-        <span class="load-title">正在准备粘贴</span>
-        <span class="load-track" class:indeterminate={overlayProgress.indeterminate}>
-          <span
-            class="load-fill"
-            style={overlayProgress.indeterminate ? undefined : `width:${overlayProgress.pct}%`}
-          ></span>
-        </span>
-        <span class="load-meta">
-          {overlayProgress.decoding
-            ? "解码中…"
-            : overlayProgress.indeterminate
-              ? "处理中…"
-              : `${overlayProgress.pct}%`}
-        </span>
-      </div>
     </div>
-  {/if}
+
+    {#if hovered && !overlayOn}
+      {#key hovered.id}
+        <div
+          class="preview-slot"
+          data-glass="24"
+          style:left={card.left + "px"}
+          style:top={card.top + "px"}
+          style:width={layout.preview + "px"}
+          style:height={layout.preview + "px"}
+          style:--ox={card.origin + "px"}
+          style:--oy={hoverIndex < COLS ? "100%" : "0%"}
+          aria-hidden="true"
+          onmouseenter={cancelLeave}
+          onmouseleave={scheduleLeave}
+        >
+          <div class="preview glass">
+            {#if hovered.kind === "image" || hasImagePreview(hovered)}
+              <div class="pv-media">
+                {#if bigImage}
+                  <img src={bigImage} alt="" />
+                {:else if previewFailed}
+                  <span class="preview-loading">无法预览</span>
+                {:else}
+                  <span class="sk-fill" aria-hidden="true"></span>
+                  <span class="preview-loading">载入中…</span>
+                {/if}
+              </div>
+            {:else if hovered.kind === "files"}
+              <div class="preview-file">
+                <div class="pv-file-icon">
+                  {#if fileIcons[filePath(hovered)]}
+                    <img src={fileIcons[filePath(hovered)]} alt="" />
+                  {:else}
+                    <span class="file-ext">{fileExt(hovered) || "FILE"}</span>
+                  {/if}
+                </div>
+                <span class="pv-file-name">{fileName(hovered)}</span>
+                <span class="pv-file-type">{fileMetaText(hovered)}</span>
+                <span class="pv-file-path">{filePath(hovered)}</span>
+              </div>
+              {#if progressOf(hovered)}
+                <span
+                  class="file-progress"
+                  class:indeterminate={progressOf(hovered)?.phase === "decode"}
+                >
+                  <span class="fp-fill" style={progressStyle(hovered)}></span>
+                </span>
+              {/if}
+            {:else}
+              <div
+                class="preview-text"
+                bind:this={pvTextEl}
+                onwheel={onPreviewWheel}
+                style={pvPull
+                  ? `transform:translate3d(0,${pvPull.toFixed(2)}px,0)`
+                  : undefined}
+              >{previewText(hovered)}</div>
+            {/if}
+          </div>
+        </div>
+      {/key}
+    {/if}
+
+    {#if overlayOn}
+      <div class="load-overlay" data-glass="22" aria-live="polite" aria-busy="true">
+        <div class="load-card glass">
+          <span class="load-title">正在准备粘贴</span>
+          <span class="load-track" class:indeterminate={overlayProgress.indeterminate}>
+            <span
+              class="load-fill"
+              style={overlayProgress.indeterminate ? undefined : `width:${overlayProgress.pct}%`}
+            ></span>
+          </span>
+          <span class="load-meta">
+            {overlayProgress.decoding
+              ? "解码中…"
+              : overlayProgress.indeterminate
+                ? "处理中…"
+                : `${overlayProgress.pct}%`}
+          </span>
+        </div>
+      </div>
+    {/if}
+  </div>
 </main>
 
 <style>
   .panel {
-    --accent: #4c8dff;
-    --accent-soft: rgba(76, 141, 255, 0.16);
-    --ink: rgba(247, 248, 252, 0.94);
-    --ink-2: rgba(247, 248, 252, 0.46);
-    --ink-3: rgba(247, 248, 252, 0.26);
-    --tile: rgba(26, 27, 33, 0.97);
-    --tile-hover: rgba(41, 42, 50, 0.98);
-    box-sizing: border-box;
-    /* 窗口铺满整屏：透明背景仍然接收所有点击，挡住后面的 App */
+    color-scheme: light;
+    --ink: #122628;
+    --secondary: #243d40;
+    --accent: #005c50;
+    --ring: #007f6c;
+    --solid: #f5fafb;
+    --body: rgb(248 253 255 / 78%);
+    --blur: rgb(249 253 255 / 76%);
+    --highlight: rgb(255 255 255 / 52%);
+    --edge: rgb(255 255 255 / 98%);
+    --bevel: rgb(255 255 255 / 30%);
+    --shade: rgb(7 43 53 / 18%);
+    --well: rgb(23 59 62 / 10%);
+    --selection: rgb(123 244 211 / 38%);
+    --shadow: 0 2px 5px rgb(0 20 28 / 13%), 0 9px 22px rgb(4 21 32 / 15%);
     position: fixed;
     inset: 0;
-    width: 100vw;
-    height: 100vh;
-    /* 窗口整体透明：没有外框、没有底板，只有十块浮在桌面上 */
-    background: transparent;
+    overflow: hidden;
     color: var(--ink);
-    overflow: hidden;
-    font-family:
-      -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
-      sans-serif;
-    -webkit-font-smoothing: antialiased;
-    pointer-events: auto;
-  }
-
-  /* 内容舞台：按鼠标位置摆放，保持原来的十块布局与预览空间 */
-  .stage {
-    box-sizing: border-box;
-    position: absolute;
-    left: var(--stage-x, 0px);
-    top: var(--stage-y, 0px);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    width: 592px;
-    height: 642px;
-    padding: 16px;
-    /* 舞台的透明留白不吞事件，交给铺满整屏的面板去挡 */
-    pointer-events: none;
-  }
-
-  /* 加载缩略图时：整个面板内容虚化，只留中心加载条 */
-  .panel.busy .stage {
-    filter: blur(10px) saturate(0.9);
-    opacity: 0.55;
-    transition:
-      filter 0.18s ease,
-      opacity 0.18s ease;
-    pointer-events: none;
-  }
-
-  /* 加载遮罩：与舞台同位置，进度条居中显示在内容上 */
-  .load-overlay {
-    position: absolute;
-    left: var(--stage-x, 0px);
-    top: var(--stage-y, 0px);
-    width: 592px;
-    height: 642px;
-    /* 高过预览层，锁面板时任何内容都不能压在进度条上 */
-    z-index: 60;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    pointer-events: auto;
-  }
-
-  .load-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 18px 22px;
-    border-radius: 14px;
-    background: rgba(24, 26, 34, 0.86);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
-  }
-
-  .load-title {
-    font-size: 12px;
-    letter-spacing: 0.02em;
-    color: var(--ink-2);
-  }
-
-  .load-track {
-    position: relative;
-    display: block;
-    width: 180px;
-    height: 4px;
-    border-radius: 999px;
-    overflow: hidden;
-    background: rgba(255, 255, 255, 0.12);
-  }
-
-  .load-fill {
-    display: block;
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent);
-    transition: width 0.16s linear;
-  }
-
-  .load-track.indeterminate .load-fill {
-    width: 100%;
-    background-color: rgba(76, 141, 255, 0.55);
-    background-image: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.8) 50%,
-      transparent 100%
-    );
-    background-size: 40% 100%;
-    background-repeat: no-repeat;
-    animation: fp-shimmer 1.1s ease-in-out infinite;
-  }
-
-  .load-meta {
-    font-size: 11px;
-    color: var(--ink-3);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI",
+      "PingFang SC", "Microsoft YaHei UI", sans-serif;
     font-variant-numeric: tabular-nums;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .panel:where(.night) {
+    color-scheme: dark;
+    --ink: #f7fcff;
+    --secondary: #e0ebed;
+    --accent: #91ffe0;
+    --ring: #76f8d0;
+    --solid: #182429;
+    --body: rgb(12 23 30 / 80%);
+    --blur: rgb(12 22 28 / 76%);
+    --highlight: rgb(237 255 255 / 16%);
+    --edge: rgb(255 255 255 / 68%);
+    --bevel: rgb(225 250 255 / 13%);
+    --shade: rgb(3 9 16 / 30%);
+    --well: rgb(230 251 255 / 13%);
+    --selection: rgb(39 194 159 / 22%);
+    --shadow: 0 2px 5px rgb(0 5 10 / 23%), 0 11px 26px rgb(0 6 14 / 26%);
+  }
+
+  .stage {
+    position: absolute;
+    width: 592px;
+    height: 642px;
+    transform-origin: top left;
+    pointer-events: none;
+  }
+
+  .history {
+    position: absolute;
+    inset: 152px 16px auto;
+    display: grid;
+    gap: 12px;
+    pointer-events: auto;
+  }
+
+  .glass {
+    position: relative;
+    isolation: isolate;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 22px;
+    background:
+      linear-gradient(145deg, var(--bevel), transparent 46%, rgb(199 243 255 / 7%) 90%),
+      var(--body);
+    box-shadow:
+      inset 0 1px 1px var(--bevel),
+      inset 0 -2px 5px var(--shade),
+      inset 0 0 0 1px var(--bevel),
+      0 0 0 .5px var(--shade),
+      var(--shadow);
+    -webkit-backdrop-filter: saturate(155%) blur(18px);
+    backdrop-filter: saturate(155%) blur(18px);
+  }
+
+  /* 原生材质已经处理了桌面背景，只叠加轻薄的明暗层。 */
+  .panel[data-material="blur"] .glass {
+    background-color: var(--blur);
+  }
+
+  .panel:not([data-material="plain"]) .glass {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .glass::before,
+  .glass::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+  }
+
+  .glass::before {
+    background: radial-gradient(95px 76px at var(--light-x, 30%) var(--light-y, 8%), var(--highlight), transparent);
+    opacity: 0;
+    transition: opacity 180ms ease-out;
+  }
+
+  .pointed .tile::before {
+    opacity: 0.85;
+  }
+
+  /* 窄边缘在两个对角处反光，图像内容之上也保留同一轮廓。 */
+  .glass::after {
+    z-index: 2;
+    padding: 1.2px;
+    background:
+      radial-gradient(56px 44px at var(--light-x, 12%) var(--light-y, 4%), var(--edge), transparent),
+      linear-gradient(142deg, var(--edge) 5%, var(--bevel) 32%, transparent 52%, var(--edge) 100%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+  }
+
+  button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    padding: 0;
+    border: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+    transition: transform 260ms cubic-bezier(.2, 1.65, .35, 1), background 120ms;
+  }
+
+  button:hover {
+    background: var(--well);
+  }
+
+  button:active {
+    transform: scale(.87);
+    transition-duration: 65ms;
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.65;
   }
 
   header {
-    position: relative;
-    z-index: 1;
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    height: 24px;
-    /* 标题和搜索框一起下移，贴着十块，顶部整块留给预览 */
-    margin-top: 112px;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
-    transition: opacity 0.18s ease;
+    height: 48px;
   }
 
-  /* 上排预览会盖住标题与搜索栏，让它们淡出，避免半截露在外面 */
-  .panel.cover-top header,
-  .panel.cover-top .search-wrap {
-    opacity: 0;
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-radius: 24px;
+    padding: 0 12px;
+    font-size: 14px;
+  }
+
+  .toolbar > * {
+    position: relative;
   }
 
   .brand {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
   }
 
-  .mark {
-    display: grid;
-    place-items: center;
-    width: 18px;
+  .brand::after {
+    content: "";
+    width: 1px;
     height: 18px;
-    border-radius: 6px;
-    background: var(--accent);
-    color: #fff;
-    font-size: 10px;
-    font-weight: 700;
-    box-shadow: 0 4px 12px rgba(76, 141, 255, 0.35);
+    margin-left: 6px;
+    background: currentColor;
+    opacity: .2;
   }
 
   h1 {
     margin: 0;
-    color: var(--ink);
-    font-size: 14px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-
-  .count {
-    color: var(--ink-3);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .hint {
-    color: var(--ink-3);
-    font-size: 10.5px;
+    font-size: 15px;
+    line-height: 1;
+    font-weight: 650;
+    letter-spacing: -.025em;
   }
 
   .search-wrap {
-    position: relative;
-    z-index: 1;
+    flex: 1;
+    min-width: 0;
     display: flex;
-    flex: none;
     align-items: center;
-    height: 36px;
-    /* 紧贴十块上方 */
-    margin-top: 0;
-    pointer-events: auto;
-    transition: opacity 0.18s ease;
+    gap: 7px;
   }
 
   .search-icon {
-    position: absolute;
-    left: 11px;
-    width: 14px;
-    height: 14px;
-    fill: none;
-    stroke: var(--ink-3);
-    stroke-width: 1.6;
-    stroke-linecap: round;
-    pointer-events: none;
+    width: 17px;
+    height: 17px;
+    flex: none;
+    color: var(--secondary);
+  }
+
+  .search-wrap:focus-within .search-icon {
+    color: var(--accent);
+    stroke-width: 2;
   }
 
   .search {
-    box-sizing: border-box;
-    width: 100%;
-    height: 36px;
-    padding: 0 36px 0 32px;
-    border: none;
-    border-radius: 12px;
+    flex: 1;
+    min-width: 0;
+    height: 38px;
+    padding: 0;
+    border: 0;
     outline: none;
-    background: rgba(19, 20, 25, 0.95);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+    background: transparent;
+    font: inherit;
     color: var(--ink);
-    font-size: 13px;
-    font-family: inherit;
+    caret-color: var(--accent);
+    -webkit-user-select: text;
     user-select: text;
-    transition:
-      background 0.18s ease,
-      box-shadow 0.18s ease;
-  }
-
-  .search:focus {
-    background: rgba(24, 25, 31, 0.98);
-    box-shadow:
-      0 0 0 1px rgba(76, 141, 255, 0.55),
-      0 6px 18px rgba(0, 0, 0, 0.28);
   }
 
   .search::placeholder {
-    color: rgba(247, 248, 252, 0.35);
+    color: var(--secondary);
+    opacity: 1;
   }
 
   .search-clear {
-    position: absolute;
-    top: 50%;
-    right: 8px;
-    display: grid;
-    place-items: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    cursor: pointer;
-    transform: translateY(-50%);
-  }
-
-  .search-clear:hover {
-    background: rgba(255, 255, 255, 0.14);
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--well);
   }
 
   .search-clear svg {
-    width: 11px;
-    height: 11px;
-    fill: none;
-    stroke: rgba(247, 248, 252, 0.55);
-    stroke-width: 1.7;
-    stroke-linecap: round;
+    width: 14px;
+    height: 14px;
+  }
+
+  .count,
+  .escape {
+    color: var(--secondary);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  .escape {
+    width: 38px;
+    height: 26px;
+    border-radius: 10px;
+    background: var(--well);
+    box-shadow: inset 0 0 0 .5px var(--shade), 0 1px 0 var(--bevel);
+  }
+
+  .escape:hover {
+    background: var(--selection);
   }
 
   .grid {
     position: relative;
-    z-index: 1;
     display: grid;
-    flex: none;
-    grid-template-columns: repeat(5, 104px);
-    grid-template-rows: repeat(2, 104px);
-    gap: 10px;
-    justify-content: center;
-    pointer-events: auto;
+    grid-template-columns: repeat(5, var(--tile));
+    grid-template-rows: repeat(2, var(--tile));
+    gap: var(--gap);
+  }
+
+  .slot {
+    position: relative;
+    min-width: 0;
+    border-radius: 22px;
+    cursor: pointer;
+  }
+
+  .slot.selected {
+    z-index: 1;
   }
 
   .tile {
-    box-sizing: border-box;
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    width: 104px;
-    height: 104px;
-    border-radius: 16px;
-    background: var(--tile);
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
-    overflow: hidden;
-    cursor: pointer;
-    user-select: none;
-    transition:
-      background 0.18s ease,
-      box-shadow 0.22s ease,
-      transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+    transition: transform 260ms cubic-bezier(.16, 1.55, .34, 1), background-color 140ms;
   }
 
-  /* 入场：方块依次浮起；backwards 让结束后恢复基础态，悬停位移才生效 */
-  .panel.shown .tile {
-    animation: rise 420ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
-    animation-delay: calc(var(--d, 0) * 16ms + 40ms);
+  .selected .tile {
+    background-image:
+      linear-gradient(var(--selection), var(--selection)),
+      linear-gradient(145deg, var(--bevel), transparent 55%);
   }
 
-  @keyframes rise {
-    from {
-      opacity: 0;
-      transform: translateY(10px) scale(0.985);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
+  .selected .tile-body {
+    animation: lift 290ms ease-out;
   }
 
-  .tile:hover {
+  .pointed .tile {
+    transform: translateY(-1px) scale(1.025);
+  }
+
+  .slot:active .tile {
+    transform: scale(.955);
+    transition: transform 65ms ease-out;
+  }
+
+  .selection {
+    position: absolute;
     z-index: 2;
-    background: var(--tile-hover);
-    box-shadow: 0 16px 34px rgba(0, 0, 0, 0.45);
-    transform: translateY(-2px);
-  }
-
-  .tile.selected {
-    background:
-      linear-gradient(rgba(76, 141, 255, 0.22), rgba(76, 141, 255, 0.22)),
-      var(--tile);
-    box-shadow:
-      0 0 0 1px rgba(76, 141, 255, 0.7),
-      0 12px 28px rgba(10, 40, 90, 0.45);
-  }
-
-  /* 骨架屏：噪声底纹 + 呼吸 + 扫光 */
-  .tile.skeleton {
-    background: var(--tile);
+    top: 0;
+    left: 0;
+    width: var(--tile);
+    height: var(--tile);
     pointer-events: none;
-    cursor: default;
+    transition: transform 220ms cubic-bezier(.21, .94, .32, 1.085);
   }
 
-  .tile.skeleton::before,
-  .tile-img.sk-img::before {
-    content: "";
+  @supports (animation-timing-function: linear(0, 1)) {
+    .selection {
+      transition: transform 275ms linear(0, .13 6%, .46 15%, .8 26%, .96 35%, 1.024 47%, 1.01 61%, .997 77%, 1);
+    }
+  }
+
+  .selection span {
     position: absolute;
-    inset: 0;
-    background-image: var(--tex);
-    background-size: 150% 150%;
-    /* 每块错开一点，十块不会长得一模一样 */
-    background-position: calc(18% + var(--d, 0) * 8%) calc(26% + var(--d, 0) * 6%);
-    opacity: 0.16;
-    animation: sk-breathe 2.6s ease-in-out infinite alternate;
-    animation-delay: calc(var(--d, 0) * 70ms);
+    inset: -1.5px;
+    border-radius: 23.5px;
+    box-shadow: 0 0 0 2px var(--ring), inset 0 0 0 1px rgb(255 255 255 / 76%), 0 3px 10px var(--shade);
+    animation: rebound 325ms ease-in-out;
   }
 
-  .tile.skeleton::after,
-  .tile-img.sk-img::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      115deg,
-      transparent 18%,
-      rgba(255, 255, 255, 0.09) 46%,
-      transparent 72%
-    );
-    transform: translateX(-130%);
-    animation: sk-sweep 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-    animation-delay: calc(var(--d, 0) * 90ms);
+  .shown .toolbar,
+  .shown .tile {
+    animation: arrive 360ms ease-out;
   }
 
-  @keyframes sk-breathe {
-    from {
-      opacity: 0.1;
-      transform: scale(1);
-    }
-    to {
-      opacity: 0.26;
-      transform: scale(1.06);
-    }
+  .shown .tile {
+    animation-delay: calc(var(--d) * 7ms);
+    animation-fill-mode: backwards;
   }
 
-  @keyframes sk-sweep {
-    to {
-      transform: translateX(130%);
-    }
+  @keyframes arrive {
+    0% { opacity: .75; scale: .97 .93; }
+    40% { opacity: 1; scale: 1.014 1.046; }
+    68% { scale: .993 .985; }
+    84% { scale: 1.002 1.004; }
+    100% { scale: 1; }
   }
 
-  .tile-img.sk-img {
-    position: relative;
-    display: block;
-    overflow: hidden;
-    border-radius: 0;
-    background: rgba(255, 255, 255, 0.045);
+  @keyframes lift {
+    0% { transform: scale(.96); }
+    45% { transform: scale(1.008); }
+    72% { transform: scale(.993); }
+    100% { transform: none; }
   }
 
-  /* 内容层铺满整块，时间/固定角标改为浮层，不再挤占底部高度 */
+  @keyframes rebound {
+    0% { transform: scale(.95, 1.02); }
+    42% { transform: scale(1.045, .975); }
+    68% { transform: scale(.986, 1.018); }
+    100% { transform: none; }
+  }
+
   .tile-body {
     position: absolute;
-    inset: 0;
-    display: flex;
-    padding: 9px;
-  }
-
-  /* 图片直接铺满，不留内边距 */
-  .tile.media .tile-body {
-    padding: 0;
+    inset: 11px 11px 31px;
+    overflow: hidden;
   }
 
   .tile-text {
     display: -webkit-box;
-    overflow: hidden;
-    color: var(--ink);
-    font-size: 12px;
-    line-height: 1.4;
-    word-break: break-word;
+    font-size: 13px;
+    font-weight: 480;
+    line-height: 19px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 5;
-    line-clamp: 5;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
   }
 
-  .tile.selected .tile-text {
-    color: #fff;
+  .media .tile-body {
+    inset: 0;
   }
 
   .tile-img {
+    display: block;
     width: 100%;
     height: 100%;
-    border-radius: 0;
     object-fit: cover;
   }
 
   .tile-img.placeholder {
     display: grid;
     place-items: center;
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--ink-3);
-    font-size: 10px;
+    font-size: 12px;
   }
 
-  /* 文件：图标 + 文件名 + 类型，纵向填满整块 */
   .file-tile {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-    width: 100%;
-    height: 100%;
-  }
-
-  .file-icon {
     display: grid;
-    flex: none;
-    place-items: center;
-    width: 36px;
-    height: 36px;
+    justify-items: center;
+    align-content: center;
+    gap: 3px;
+    height: 100%;
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .file-icon img {
-    width: 36px;
-    height: 36px;
+  .file-icon,
+  .pv-file-icon {
+    display: grid;
+    place-items: center;
+  }
+
+  .file-icon img,
+  .pv-file-icon img {
+    width: 34px;
+    height: 34px;
     object-fit: contain;
-    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.4));
+    filter: drop-shadow(0 2px 3px rgb(0 20 28 / 16%));
+  }
+
+  .file-tile:has(.file-type) .file-icon > * {
+    width: 26px;
+    height: 26px;
   }
 
   .file-ext {
     display: grid;
     place-items: center;
+    width: 34px;
+    height: 34px;
     box-sizing: border-box;
-    width: 36px;
-    height: 36px;
-    padding: 2px;
+    overflow: hidden;
+    background: var(--well);
     border-radius: 9px;
-    background: rgba(255, 255, 255, 0.08);
-    color: var(--ink-2);
-    font-size: 8.5px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 650;
     line-height: 1.1;
-    text-align: center;
     word-break: break-all;
   }
 
-  .file-name {
-    display: -webkit-box;
+  .file-name,
+  .file-type {
     max-width: 100%;
+    white-space: nowrap;
     overflow: hidden;
-    color: var(--ink);
-    font-size: 10px;
-    line-height: 1.3;
-    text-align: center;
-    /* 优先在连字符/空格处换行，其次才拆单词 */
-    overflow-wrap: break-word;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    text-overflow: ellipsis;
+    font-size: 11.5px;
+    font-weight: 550;
+    line-height: 15px;
   }
 
   .file-type {
-    max-width: 100%;
-    overflow: hidden;
-    color: var(--ink-3);
-    font-size: 9px;
-    line-height: 1.2;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    color: var(--secondary);
+    font-size: 10px;
+    line-height: 12px;
   }
 
-  .tile.selected .file-name {
+  .tile-caption {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 0 10px 9px;
+    height: 19px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--secondary);
+    font-size: 10.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .media {
+    --caption-shade: linear-gradient(transparent, rgb(1 12 18 / 72%) 52%, rgb(1 12 18 / 78%));
+  }
+
+  .media .tile-caption {
+    padding-top: 18px;
+    background: var(--caption-shade);
     color: #fff;
   }
 
-  /* 文件缩略图加载进度条：读取阶段显示百分比，解码阶段来回滑动 */
-  .file-progress {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 4;
-    height: 3px;
-    background: rgba(255, 255, 255, 0.12);
-    overflow: hidden;
-  }
-
-  .fp-fill {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    transition: width 0.12s linear;
-  }
-
-  /* decode 阶段没有细粒度进度：整条底色常亮 + 一道流光反复扫过 */
-  .file-progress.indeterminate .fp-fill {
-    width: 100%;
-    background-color: rgba(76, 141, 255, 0.55);
-    background-image: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgba(255, 255, 255, 0.8) 50%,
-      transparent 100%
-    );
-    background-size: 40% 100%;
-    background-repeat: no-repeat;
-    animation: fp-shimmer 1.1s ease-in-out infinite;
-  }
-
-  @keyframes fp-shimmer {
-    from {
-      background-position: -40% 0;
-    }
-    to {
-      background-position: 140% 0;
-    }
-  }
-
-  /* 角标浮在内容之上，不占布局高度 */
-  .tile-caption {
-    position: absolute;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    padding: 16px 9px 7px;
-    color: var(--ink-2);
-    font-size: 10px;
-    line-height: 1.2;
-    pointer-events: none;
-  }
-
-  /* 悬停时才铺一层暗角，保证时间可读，平时不压内容 */
-  .tile-caption::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.62));
-    opacity: 0;
-    transition: opacity 0.16s ease;
-  }
-
-  .tile:hover .tile-caption::before {
-    opacity: 1;
-  }
-
-  /* 时间只在鼠标悬停时出现 */
-  .cap-time {
-    position: relative;
-    flex: none;
-    margin-left: auto;
-    opacity: 0;
-    transition: opacity 0.16s ease;
-  }
-
-  .tile:hover .cap-time {
-    opacity: 1;
-  }
-
-  .cap-pin {
-    position: relative;
-    flex: none;
-    width: 9px;
-    height: 9px;
-    fill: var(--accent);
-    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
-  }
-
-  .tile-actions {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    z-index: 3;
-    display: flex;
-    gap: 2px;
-    padding: 3px;
-    border-radius: 9px;
-    background: rgba(16, 17, 22, 0.72);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(12px);
-    opacity: 0;
-    transform: translateY(-4px) scale(0.96);
-    transition:
-      opacity 0.16s ease,
-      transform 0.16s ease;
-    pointer-events: none;
-  }
-
-  .tile:hover .tile-actions {
-    opacity: 1;
-    transform: none;
-    pointer-events: auto;
-  }
-
-  .icon-btn {
+  kbd {
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: none;
+    width: 18px;
+    height: 18px;
+    background: var(--well);
     border-radius: 6px;
-    background: transparent;
-    cursor: pointer;
+    font: 600 11px/1 system-ui, sans-serif;
   }
 
-  .icon-btn:hover {
-    background: rgba(255, 255, 255, 0.14);
+  .media kbd {
+    background: rgb(255 255 255 / 22%);
   }
 
-  .icon-btn svg {
-    width: 12px;
-    height: 12px;
-    fill: rgba(255, 255, 255, 0.62);
+  .selected kbd {
+    background: var(--accent);
+    color: var(--solid);
   }
 
-  .icon-btn svg.on {
-    fill: var(--accent);
+  .cap-time {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 63px;
+  }
+
+  .pin {
+    position: absolute;
+    right: 7px;
+    bottom: 5px;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(.82);
+  }
+
+  .pin svg {
+    width: 15px;
+    height: 15px;
+  }
+
+  .pin.pinned,
+  .pointed .pin,
+  .pin:focus-visible {
+    pointer-events: auto;
+    opacity: 1;
+    transform: none;
+    color: var(--accent);
+  }
+
+  .pin.pinned svg {
+    fill: currentColor;
+  }
+
+  .media .pin {
+    color: #fff;
+  }
+
+  .tile-caption:has(.pinned) .cap-time,
+  .pointed .cap-time,
+  .slot:has(.pin:focus-visible) .cap-time {
+    visibility: hidden;
+  }
+
+  .slot .pin:active {
+    transform: scale(.8);
   }
 
   .empty {
-    grid-column: 1 / -1;
-    grid-row: 1 / -1;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-    font-size: 12px;
-    letter-spacing: 0.01em;
-    text-align: center;
-    text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+    grid-area: 1 / 1 / 2 / -1;
+    width: 280px;
+    height: 80px;
+    justify-self: center;
   }
 
-  kbd {
-    padding: 1px 5px;
-    border-radius: 5px;
-    background: rgba(0, 0, 0, 0.35);
-    color: rgba(247, 248, 252, 0.6);
-    font-family: inherit;
-    font-size: 9.5px;
+  .empty-body {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+    color: var(--secondary);
+    font-size: 14px;
+  }
+
+  .empty svg {
+    color: var(--accent);
+    width: 24px;
+    height: 24px;
+  }
+
+  .preview-slot {
+    position: absolute;
+    pointer-events: auto;
+    container-type: inline-size;
   }
 
   .preview {
-    box-sizing: border-box;
-    position: absolute;
-    z-index: 40;
-    width: 200px;
-    height: 200px;
-    overflow: hidden;
-    border-radius: 18px;
-    background: rgba(14, 15, 19, 0.98);
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(24px);
-    /* 允许鼠标移进预览里，移进去后保持不消失 */
-    pointer-events: auto;
-    will-change: transform;
+    border-radius: 24px;
+    transform-origin: var(--ox) var(--oy);
+    animation: unfold 320ms ease-out;
   }
 
-  /* 上排：贴着面板顶边，向下展开 */
-  .preview.edge-top {
-    top: 0;
-    transform-origin: var(--ox, 50%) 0%;
-    animation: unfold 420ms cubic-bezier(0.22, 0.9, 0.3, 1) both;
-  }
-
-  /* 下排：贴着面板底边，向上展开 */
-  .preview.edge-bottom {
-    bottom: 0;
-    transform-origin: var(--ox, 50%) 100%;
-    animation: unfold 420ms cubic-bezier(0.22, 0.9, 0.3, 1) both;
-  }
-
-  /* 从贴边处挤出来：先横向收窄、压扁，再铺满并轻微过冲 */
   @keyframes unfold {
-    0% {
-      transform: scaleX(0.32) scaleY(0.02);
-      opacity: 0.25;
-    }
-    40% {
-      transform: scaleX(1.03) scaleY(1.08);
-      opacity: 1;
-    }
-    68% {
-      transform: scaleX(0.99) scaleY(0.97);
-    }
-    100% {
-      transform: scale(1);
-      opacity: 1;
-    }
+    0% { transform: scale(.86, .78); opacity: .6; }
+    42% { transform: scale(1.018, 1.038); opacity: 1; }
+    68% { transform: scale(.992, .986); }
+    100% { transform: none; }
   }
 
   .pv-media {
-    position: absolute;
-    inset: 0;
     display: grid;
     place-items: center;
-    overflow: hidden;
-    background: rgba(255, 255, 255, 0.03);
+    width: 100%;
+    height: 100%;
   }
 
   .pv-media img {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: contain;
-  }
-
-  /* 文件预览：大图标 + 文件名 + 类型 + 完整路径 */
-  .preview-file {
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    width: 100%;
-    height: 100%;
-    padding: 16px 14px;
-    text-align: center;
-  }
-
-  .pv-file-icon {
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: 64px;
-    height: 64px;
-    margin-bottom: 2px;
-  }
-
-  .pv-file-icon img {
-    width: 64px;
-    height: 64px;
-    object-fit: contain;
-    filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
-  }
-
-  .pv-file-icon .file-ext {
-    width: 64px;
-    height: 64px;
-    border-radius: 14px;
-    font-size: 12px;
-  }
-
-  .pv-file-name {
-    display: -webkit-box;
-    max-width: 100%;
-    overflow: hidden;
-    color: var(--ink);
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.35;
-    word-break: break-all;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
-
-  .pv-file-type {
-    color: var(--accent);
-    font-size: 10.5px;
-    font-weight: 500;
-  }
-
-  .pv-file-path {
-    display: -webkit-box;
-    max-width: 100%;
-    overflow: hidden;
-    color: var(--ink-3);
-    font-size: 9.5px;
-    line-height: 1.4;
-    word-break: break-all;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
-
-  /* 预览大图还没解码完时的骨架光场 */
-  .sk-fill {
-    position: absolute;
-    inset: 0;
-    background-image: var(--tex);
-    background-size: 160% 160%;
-    background-position: 50% 50%;
-    opacity: 0.18;
-    animation: sk-breathe 2.6s ease-in-out infinite alternate;
-  }
-
-  .sk-fill::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      115deg,
-      transparent 18%,
-      rgba(255, 255, 255, 0.1) 46%,
-      transparent 72%
-    );
-    transform: translateX(-130%);
-    animation: sk-sweep 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
   }
 
   .preview-loading {
-    position: relative;
-    z-index: 1;
-    color: rgba(247, 248, 252, 0.5);
-    font-size: 11.5px;
+    font-size: 13px;
+    color: var(--secondary);
   }
 
   .preview-text {
     box-sizing: border-box;
     width: 100%;
     height: 100%;
-    padding: 16px;
-    /* 鼠标放在放大预览上时，可以上下滚动看完整内容 */
+    padding: 15px;
     overflow-y: auto;
     overscroll-behavior: contain;
-    will-change: transform;
-    color: rgba(247, 248, 252, 0.88);
-    font-size: 13.5px;
-    line-height: 1.6;
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 1.55;
     white-space: pre-wrap;
-    word-break: break-word;
     overflow-wrap: anywhere;
     scrollbar-width: thin;
-    scrollbar-color: rgba(247, 248, 252, 0.22) transparent;
   }
 
-  .preview-text::-webkit-scrollbar {
-    width: 6px;
+  .preview-file {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 100%;
+    padding: 12px;
+    box-sizing: border-box;
+    text-align: center;
   }
 
-  .preview-text::-webkit-scrollbar-track {
+  .pv-file-icon img,
+  .pv-file-icon .file-ext {
+    width: 30cqw;
+    height: 30cqw;
+    font-size: 13px;
+  }
+
+  .pv-file-name,
+  .pv-file-type,
+  .pv-file-path {
+    display: -webkit-box;
+    max-width: 100%;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .pv-file-name {
+    font-size: 13px;
+    line-height: 17px;
+    font-weight: 600;
+  }
+
+  .pv-file-type,
+  .pv-file-path {
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--secondary);
+  }
+
+  .pv-file-type {
+    color: var(--accent);
+    font-weight: 550;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+
+  @container (width < 168px) {
+    .preview-file {
+      padding: 9px;
+      gap: 3px;
+    }
+
+    .pv-file-icon img,
+    .pv-file-icon .file-ext {
+      width: 30px;
+      height: 30px;
+    }
+
+    .pv-file-name,
+    .pv-file-path {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+  }
+
+  .busy .history {
+    opacity: .45;
+    filter: blur(6px);
+    pointer-events: none;
+  }
+
+  .load-overlay {
+    position: absolute;
+    top: 239px;
+    left: 176px;
+    width: 240px;
+    height: 104px;
+    pointer-events: auto;
+  }
+
+  .load-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 10px;
+    font-size: 14px;
+    font-weight: 550;
+  }
+
+  .load-meta {
+    color: var(--secondary);
+    font-size: 12px;
+  }
+
+  .file-progress,
+  .load-track {
+    width: 180px;
+    height: 5px;
+    overflow: hidden;
+    background: var(--well);
+    border-radius: 99px;
+  }
+
+  .file-progress {
+    position: absolute;
+    left: 18%;
+    bottom: 3px;
+    width: 64%;
+    height: 3px;
+  }
+
+  .fp-fill,
+  .load-fill {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transition: width 120ms linear;
+  }
+
+  .indeterminate > span {
+    width: 48%;
+    animation: progress 1050ms ease-in-out infinite alternate;
+  }
+
+  @keyframes progress {
+    to { transform: translateX(109%); }
+  }
+
+  .slot[aria-hidden] {
+    cursor: default;
+    pointer-events: none;
+  }
+
+  .skeleton,
+  .sk-img,
+  .sk-fill {
+    background-image: var(--tex);
+    background-size: 150%;
+    background-position: calc(12% + var(--d, 0) * 8%) 20%;
+    background-blend-mode: soft-light;
+  }
+
+  .sk-img,
+  .sk-fill {
+    position: absolute;
+    inset: 0;
+  }
+
+  .skeleton::before,
+  .sk-img::before,
+  .sk-fill::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    opacity: .65;
+    background: linear-gradient(108deg, transparent 15%, var(--highlight), transparent 80%);
+    transform: translateX(-120%);
+    animation: sweep 1.35s ease-in-out infinite;
+    animation-delay: calc(var(--d, 0) * 60ms);
+  }
+
+  @keyframes sweep {
+    to { transform: translateX(120%); }
+  }
+
+  /* 两端共用灰底和棱边，原生材质只负责卡片下方的桌面。 */
+  .liquid {
+    --tint: rgb(21 25 34 / 72%);
+    --ink: white;
+    --secondary: #f2f5fc;
+    --accent: white;
+    --well: rgb(0 0 0 / 14%);
+    --highlight: rgb(210 224 255 / 7%);
+    --rim: rgb(228 238 255 / 25%);
+    --ring: #f2f7ff;
+    --badge-ink: #182334;
+    --selection: transparent;
+    --flow: linear(0, .12 5%, .41 12%, .8 21%, 1.04 29%, 1.105 37%, 1.06 47%, .99 60%, .982 69%, 1.003 87%, 1);
+    text-shadow: 0 1px 1px rgb(0 8 20 / 26%);
+  }
+
+  .liquid:not(.night) {
+    --tint: rgb(242 245 248 / 68%);
+    --ink: #172428;
+    --secondary: #243136;
+    --accent: #162f34;
+    --well: rgb(255 255 255 / 28%);
+    --highlight: rgb(255 255 255 / 21%);
+    --rim: rgb(20 33 49 / 21%);
+    --ring: #203a59;
+    --badge-ink: white;
+    text-shadow: none;
+  }
+
+  /* Windows 关闭系统透明效果时仍保留卡片轮廓和动效。 */
+  .liquid[data-material="plain"] {
+    --tint: #151922;
+  }
+
+  .liquid:not(.night)[data-material="plain"] {
+    --tint: #f2f5f8;
+  }
+
+  .panel.liquid .glass {
+    background: var(--tint);
+    box-shadow: 0 0 0 .75px var(--rim), 0 2px 5px rgb(7 17 35 / 11%);
+  }
+
+  .liquid .glass::after {
+    padding: 1px;
+    background:
+      radial-gradient(48px at var(--light-x, 15%) var(--light-y, 0%), #fffffff0, transparent),
+      linear-gradient(137deg, #fff4, transparent 36%, transparent 72%, #fff3);
+  }
+
+  /* 阴影在玻璃外侧，保持半透明灰底的亮度。 */
+  .liquid .slot::before {
+    content: "";
+    position: absolute;
+    inset: var(--lens, 0);
+    border-radius: var(--radius, 25px);
+    box-shadow:
+      0 1.5px 3px rgb(9 22 44 / 12%),
+      0 4px 9px -3px rgb(11 26 52 / 9%);
+    pointer-events: none;
+  }
+
+  .panel.liquid .tile {
+    box-shadow: none;
+    pointer-events: none;
+    transform: none;
+  }
+
+  .liquid .tile::before,
+  .liquid .tile::after {
+    display: none;
+  }
+
+  .face {
+    position: absolute;
+    inset: 0;
+  }
+
+  .liquid .slot:global([data-pulling]) .tile {
+    position: absolute;
+    inset: calc(-1 * var(--bleed));
+    width: auto;
+    height: auto;
+    border-radius: 0;
+    clip-path: var(--surface);
+  }
+
+  .liquid .slot:global([data-pulling]) .face,
+  .liquid .slot:global([data-pulling]) .prism {
+    inset: var(--bleed);
+  }
+
+  .liquid .face {
+    transform: var(--drift, none);
+  }
+
+  .liquid .media .tile-body {
+    transform: var(--stretch, none);
+  }
+
+  /* 图片和遮光渐变一起延伸，角标仍跟随卡身。 */
+  .liquid .media .tile-caption {
+    background: none;
+  }
+
+  .liquid .media .tile-body::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 46px;
+    background: var(--caption-shade);
+  }
+
+  .optics {
+    position: absolute;
+    pointer-events: none;
+  }
+
+  .prism {
+    position: absolute;
+    inset: 0;
+    width: var(--tile);
+    height: var(--tile);
+    overflow: visible;
+    pointer-events: none;
+    stroke-linejoin: round;
+  }
+
+  /* 卡面裁切掉笔画外侧的一半，用窄明暗面和偏心聚光表现玻璃厚度。 */
+  .prism .lip {
+    stroke: url(#lip-depth);
+    stroke-width: 1.15px;
+    stroke-opacity: .37;
+    transition: stroke-opacity 140ms ease-out, stroke-width 140ms ease-out;
+  }
+
+  .selected .lip {
+    stroke-width: 1.85px;
+    stroke-opacity: 1;
+  }
+
+  .prism .caustic {
+    stroke: url(#lip-light);
+    stroke-width: 5.4px;
+    stroke-opacity: .41;
+  }
+
+  .prism .glint {
+    stroke: url(#lip-light);
+    stroke-width: 1.45px;
+  }
+
+  .prism .shine {
+    stroke-width: 2.2px;
+    opacity: 0;
+    transition: opacity 160ms ease-out;
+  }
+
+  .pointed .shine {
+    opacity: .88;
+  }
+
+  .prism .flare {
+    stroke-width: 2.5px;
+    opacity: var(--tension, 0);
+  }
+
+  .liquid .toolbar {
+    padding-inline: 14px 11px;
+    gap: 10px;
+  }
+
+  .liquid .brand,
+  .liquid .count {
+    display: none;
+  }
+
+  .liquid .search-wrap {
+    gap: 10px;
+  }
+
+  .liquid .search-icon {
+    width: 19px;
+    height: 19px;
+  }
+
+  .liquid .search,
+  .liquid .escape {
+    text-shadow: inherit;
+    font-weight: 450;
+  }
+
+  .liquid .escape {
+    border-radius: 14px;
+    background: var(--well);
+    box-shadow: inset 0 0 0 .75px var(--rim);
+  }
+
+  .liquid .slot,
+  .liquid .tile {
+    border-radius: 25px;
+  }
+
+  .liquid .tile-body {
+    animation: none;
+  }
+
+  .liquid .tile-text {
+    font-weight: 500;
+    line-height: 18px;
+  }
+
+  .liquid kbd {
     background: transparent;
+    color: inherit;
+    font-weight: 500;
+    text-shadow: inherit;
   }
 
-  .preview-text::-webkit-scrollbar-thumb {
-    border-radius: 3px;
-    background: rgba(247, 248, 252, 0.22);
+  .liquid .preview-text,
+  .liquid .preview-file {
+    background: var(--well);
   }
 
-  .preview-text::-webkit-scrollbar-thumb:hover {
-    background: rgba(247, 248, 252, 0.36);
+  .liquid .selected kbd {
+    color: var(--badge-ink);
+    background: var(--ring);
+    box-shadow: 0 1px 4px #00172938;
+    border-radius: 50%;
+    text-shadow: none;
+  }
+
+  .liquid .cap-time {
+    opacity: 0;
+  }
+
+  .liquid .pointed .cap-time {
+    visibility: visible;
+    opacity: 1;
+    margin-right: 21px;
+    font-size: 10px;
+  }
+
+  .liquid .pin {
+    filter: drop-shadow(0 1px 2px #0006);
+  }
+
+  .liquid .slot:active .tile {
+    transform: scale(.985);
+    transition-duration: 90ms;
+  }
+
+  .liquid.shown .tile,
+  .liquid.shown .toolbar {
+    animation: surface 560ms var(--flow) backwards;
+  }
+
+  .liquid.shown .tile {
+    animation-delay: calc(var(--d) * 9ms);
+  }
+
+  .liquid .preview {
+    animation: float-out 540ms var(--flow);
+  }
+
+  @keyframes surface {
+    from { opacity: .45; scale: .96 .83; translate: 0 7px; }
+    to { opacity: 1; scale: 1; translate: 0 0; }
+  }
+
+  @keyframes float-out {
+    from { opacity: .3; transform: scale(.78, .66); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .panel *,
+    .panel *::before,
+    .panel *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+
+    .panel .pointed .tile,
+    .panel .slot:active .tile,
+    .panel button:active {
+      transform: none;
+    }
+
+    .indeterminate > span {
+      width: 100%;
+      opacity: .65;
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    .panel[data-material] .glass {
+      background: var(--solid);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      outline: 1px solid var(--secondary);
+    }
+
+    .glass::before,
+    .glass::after {
+      display: none;
+    }
+
+    .panel .selected .tile {
+      outline: 3px solid var(--accent);
+    }
+
+    .selection {
+      display: none;
+    }
   }
 </style>

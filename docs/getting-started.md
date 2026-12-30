@@ -28,10 +28,10 @@ click **Open Anyway**, then confirm.
 
 ## Install on Windows
 
-There is no Windows installer published yet — build from source (below) and run
-`npm run tauri build` to produce the `.msi` / `.exe` under
-`src-tauri/target/release/bundle/`. No extra permissions are needed on Windows;
-the global hook works out of the box.
+Download the x64 `-setup.exe` or `.msi` from the
+[latest release](https://github.com/kamisheng/cliparo/releases/latest).
+Run one installer, then launch Cliparo. Test `Ctrl+Shift+V` in a regular
+window. Windows blocks automatic paste into elevated applications.
 
 ## First-run permissions (macOS)
 

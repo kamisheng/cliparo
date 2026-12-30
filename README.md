@@ -33,34 +33,34 @@ Built with Tauri 2, Rust and Svelte 5. Your clipboard never leaves your machine.
 Copy something — a link, a snippet, a screenshot, a file. An hour later you need
 the one before it. Cliparo keeps that history one keystroke away.
 
-Hold `⌘⇧V` (`Ctrl⇧V` on Windows) and a panel appears next to your cursor without
-stealing focus from the app you are working in. Pick an item with the arrow keys,
-a number, or a quick search. Release the keys and Cliparo pastes it — in its
-original format — right where you were.
+Hold `⌘⇧V` (`Ctrl⇧V` on Windows) to open the panel near the pointer. Scroll
+on a card to change the selection and see its preview. Release `V` over a card
+to paste the highlighted item in its original format. Move off the cards before
+releasing to cancel.
 
 Only this one shortcut is intercepted. Normal `⌘V` / `Ctrl V` is never delayed,
 password fields keep working exactly as before, and nothing is ever uploaded.
 
 ## How it works
 
-<img src="docs/assets/readme/flow.png" alt="Four steps: hold ⌘⇧V to open the panel; pick an item with arrows, numbers or search; release ⌘ to paste; only the shortcut is intercepted, so normal ⌘V is untouched." width="1000" />
+<img src="docs/assets/readme/flow.png" alt="Open the panel, select a clip, and paste. Regular paste shortcuts still work." width="1000" />
 
 1. **You hold `⌘⇧V`** (or `Ctrl⇧V`). A global hook sees the combo, swallows it,
    and opens the panel near your cursor. On macOS the frontmost app never loses
    focus; on Windows the panel takes focus for typing and returns it before the
    paste.
-2. **You pick.** Arrow keys move through the grid, `1–9` jump straight to a
-   slot, and typing filters history with SQLite FTS5 full-text search.
-3. **You release.** Cliparo restores the item in its original formats — text,
-   HTML, RTF, image or files — and pastes it with a synthetic keystroke.
+2. **You pick.** Hover or scroll over a card, move with the arrow keys, or use
+   `1–9` and `0` to select one of the ten slots when the search field is empty.
+3. **You paste.** Release `V` or `⌘` / `Ctrl` over a card, click a card, or press
+   `Enter` to confirm a keyboard selection. `Esc` cancels.
 4. **Everything stays local.** History lives in a SQLite database in your home
    folder. There are no network requests and no telemetry.
 
 ## Features
 
-- **Hold to pick, release to paste** — on macOS the panel never takes focus; on
-  Windows it takes focus for typing and hands it back before pasting. Click an
-  item to paste it too.
+- **Glass cards** stretch toward the pointer and spring back as you move between
+  items. The sun and moon switch changes the background and text together.
+  Cliparo remembers your choice.
 - **Zero interference** — only `⌘⇧V` / `Ctrl⇧V` is intercepted. Normal `⌘V` /
   `Ctrl V` is untouched, and Secure Input contexts (password fields) degrade
   silently.
@@ -76,6 +76,10 @@ password fields keep working exactly as before, and nothing is ever uploaded.
 ## Get started
 
 **Requirements:** macOS 14+ on Apple Silicon, or Windows 11 x64.
+
+**Install on Windows** by downloading either the x64 `-setup.exe` or the `.msi`
+from [the latest release](https://github.com/kamisheng/cliparo/releases/latest).
+Run one installer and follow the prompts.
 
 **Install (macOS):** grab the latest `.dmg` from
 [Releases](https://github.com/kamisheng/cliparo/releases) and drag Cliparo into
