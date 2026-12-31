@@ -7,8 +7,9 @@
 //! 两端共用同一套状态机与 worker：钩子回调只判断并入队，查库 / 操作窗口都在 worker 里做。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::time::Duration;
+use std::sync::mpsc::Receiver;
+#[cfg(target_os = "windows")]
+use std::sync::mpsc::Sender;
 
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -36,10 +37,6 @@ enum InputEvent {
     ReleaseAt(f64, f64),
     #[cfg(target_os = "windows")]
     RestoreModifiers,
-    LoadsFinished {
-        generation: u64,
-        item_id: i64,
-    },
     #[cfg(target_os = "macos")]
     Log(String),
 }
@@ -50,25 +47,26 @@ static COMBO_ACTIVE: AtomicBool = AtomicBool::new(false);
 static V_DOWN: AtomicBool = AtomicBool::new(false);
 /// 面板当前是否处于打开状态（V 抬起关闭后，松修饰键不再重复粘贴）
 static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
-/// 新一轮面板、取消或主动粘贴都让上一轮缩略图等待失效。
+/// 操作面板或关闭窗口时，使正在处理的松手事件失效。
 static PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// 面板经其他路径关闭时调用，避免松 V 时重复确认粘贴。
-/// 同时取消「等加载结束再粘贴」的待执行动作：面板都已关闭，就不该再自动粘贴。
 pub fn mark_panel_closed() {
     PANEL_OPEN.store(false, Ordering::Relaxed);
     PANEL_GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-fn worker_loop(app: AppHandle, rx: Receiver<InputEvent>, tx: Sender<InputEvent>) {
+fn worker_loop(
+    app: AppHandle,
+    rx: Receiver<InputEvent>,
+    #[cfg(target_os = "windows")] tx: Sender<InputEvent>,
+) {
     while let Ok(event) = rx.recv() {
         let generation = PANEL_GENERATION.load(Ordering::Relaxed);
         let id = match event {
             InputEvent::ShowPanel => {
                 eprintln!("[cliparo] 事件: show-panel");
                 PANEL_GENERATION.fetch_add(1, Ordering::Relaxed);
-                // 新一轮面板：清掉上一轮可能残留的待加载计数（前端页面重载/中断时不会归零）
-                crate::ipc::reset_pending_file_loads();
                 // 钩子被系统超时旁路时收不到松手的 keyup，靠轮询系统按键状态兜底
                 #[cfg(target_os = "windows")]
                 win::start_release_watchdog(tx.clone());
@@ -100,33 +98,11 @@ fn worker_loop(app: AppHandle, rx: Receiver<InputEvent>, tx: Sender<InputEvent>)
                 crate::paste::release_combo_modifiers();
                 continue;
             }
-            InputEvent::LoadsFinished {
-                generation: source,
-                item_id,
-            } => {
-                if source == generation {
-                    run_paste(&app, item_id);
-                }
-                continue;
-            }
         };
 
         if generation != PANEL_GENERATION.load(Ordering::Relaxed) {
             continue;
         }
-        // 在松键时锁定条目，加载期间的鼠标移动和列表更新不能改变粘贴目标。
-        if crate::ipc::file_load_in_progress() {
-            let _ = app.emit("clip://awaiting-paste", serde_json::json!({}));
-            let wait_tx = tx.clone();
-            std::thread::spawn(move || wait_for_loads(wait_tx, generation, id));
-            continue;
-        }
-
-        eprintln!(
-            "[cliparo] 事件: confirm-paste（已收到松手）loads={} pending={}",
-            crate::ipc::file_loads_count(),
-            crate::ipc::pending_file_loads_count()
-        );
         run_paste(&app, id);
     }
 }
@@ -178,22 +154,7 @@ impl crate::ipc::PointerCard {
     }
 }
 
-fn wait_for_loads(tx: Sender<InputEvent>, generation: u64, item_id: i64) {
-    let started = std::time::Instant::now();
-    while generation == PANEL_GENERATION.load(Ordering::Relaxed) {
-        if !crate::ipc::file_load_in_progress() || started.elapsed() >= Duration::from_secs(20) {
-            let _ = tx.send(InputEvent::LoadsFinished {
-                generation,
-                item_id,
-            });
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(60));
-    }
-}
-
 fn cancel_release(app: &AppHandle, reason: &str) {
-    crate::ipc::reset_pending_file_loads();
     crate::panel::hide_panel(app);
     let _ = app.emit("clip://hide-panel", serde_json::json!({ "reason": reason }));
 }
@@ -225,7 +186,6 @@ fn run_paste(app: &AppHandle, id: i64) {
 mod tests {
     use super::*;
     use crate::ipc::{PointerCard, Selection};
-    use std::sync::mpsc::channel;
 
     pub(super) static PANEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -286,25 +246,5 @@ mod tests {
         assert_eq!(target_at(selection, 2092.0, 228.0, origin, 1920), None);
         assert_eq!(target_at(selection, 1937.0, 151.0, origin, 1920), None);
         assert_eq!(target_at(selection, 2014.0, 228.0, origin, 0), None);
-    }
-
-    #[test]
-    fn deferred_release_keeps_its_id_and_expires_on_close() {
-        let _guard = PANEL_TEST.lock().unwrap();
-        let (tx, rx) = channel();
-        let generation = PANEL_GENERATION.load(Ordering::Relaxed);
-        crate::ipc::set_pending_file_loads(1);
-        let worker = std::thread::spawn(move || wait_for_loads(tx, generation, 7));
-        assert!(rx.recv_timeout(Duration::from_millis(20)).is_err());
-        crate::ipc::reset_pending_file_loads();
-        worker.join().unwrap();
-        assert!(matches!(rx.try_recv(), Ok(InputEvent::LoadsFinished {
-            generation: source, item_id: 7
-        }) if source == generation));
-
-        let (tx, rx) = channel();
-        mark_panel_closed();
-        wait_for_loads(tx, generation, 8);
-        assert!(rx.try_recv().is_err());
     }
 }

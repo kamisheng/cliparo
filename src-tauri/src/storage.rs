@@ -545,6 +545,20 @@ mod tests {
     }
 
     #[test]
+    fn removing_one_clip_also_removes_its_search_hit_and_paste_payload() {
+        let db = db();
+        let remove = add(&db, "html", "sample removed", Some(b"<b>sample</b>"));
+        let keep = add(&db, "text", "sample kept", None);
+        db.set_pinned(remove, true).unwrap();
+        db.delete(remove).unwrap();
+        assert!(db.get_with_payload(remove).unwrap().is_none());
+        assert!(db.list("removed", 10).unwrap().is_empty());
+        let matches = db.list("sample", 10).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].id, keep);
+    }
+
+    #[test]
     fn thumbnail_cache_keeps_recent_entries_and_limits_bytes() {
         let mut cache = Thumbnails::default();
         let key = |n: u32| (n.to_string(), 512);

@@ -65,7 +65,7 @@ pub fn run() {
             ipc::get_item_image,
             ipc::get_file_icon,
             ipc::get_file_image,
-            ipc::set_pending_file_loads,
+            ipc::disarm_release,
             ipc::set_selection,
             ipc::paste_item,
             ipc::pin_item,

@@ -11,6 +11,11 @@ Documentation-only updates do not bump the version. Minor and major releases
 get a GitHub Release; patch releases are recorded here only. Pre-release
 suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
+## [v0.6.0] - Unreleased
+
+- Release the shortcut to paste while thumbnails are loading. Cliparo prepares up to two previews at once and prioritizes the selected card.
+- Right-click a card to remove that entry from history. Opening the menu cancels release-to-paste for the current gesture.
+
 ## [v0.5.0] - 2026-12-30
 
 ### Added

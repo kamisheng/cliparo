@@ -1,0 +1,75 @@
+name: Cliparo Windows preview
+on:
+  push:
+    branches: [preview/windows-060]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [test, package]
+        target: [x86_64-pc-windows-msvc]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.task }}
+      - run: npm ci
+      - if: matrix.task == 'test'
+        run: npm run build
+      - if: matrix.task == 'test'
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
+      - if: matrix.task == 'package'
+        run: npm run tauri build -- --ci --target x86_64-pc-windows-msvc --bundles nsis,msi -- --locked
+      - if: matrix.task == 'package'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory artifacts
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe artifacts
+          Copy-Item src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi artifacts
+          if ((Get-ChildItem artifacts).Count -ne 2) { throw 'Missing installer' }
+          Get-FileHash artifacts/* | Format-List
+      - name: Check Windows installer types
+        if: matrix.task == 'package'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Test-CliparoInstaller($folder, $kind) {
+            $binary = Get-ChildItem -Path $folder -Recurse -Filter cliparo.exe | Select-Object -First 1
+            if (!$binary) { throw "Missing Cliparo binary in $kind" }
+            $data = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($binary.FullName))
+            if (!$data.Contains("__TAURI_BUNDLE_TYPE_VAR_$kind") -or $data.Contains('__TAURI_BUNDLE_TYPE_VAR_UNK')) {
+              throw "Incorrect updater type in $kind"
+            }
+            Write-Host "Verified $kind in $($binary.Name)"
+          }
+          $nsis = Get-Item artifacts/*-setup.exe
+          $folder = Join-Path $env:RUNNER_TEMP 'nsis-extracted'
+          7z x -y "-o$folder" $nsis.FullName | Out-Null
+          if ($LASTEXITCODE) { throw "NSIS extraction failed" }
+          Test-CliparoInstaller $folder NSS
+          if (Test-Path artifacts/*.msi) {
+            $msi = Get-Item artifacts/*.msi
+            $folder = Join-Path $env:RUNNER_TEMP 'msi-extracted'
+            $argsList = "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$folder`""
+            $process = Start-Process msiexec.exe -ArgumentList $argsList -PassThru -Wait
+            if ($process.ExitCode) { throw "MSI extraction failed with $($process.ExitCode)" }
+            Test-CliparoInstaller $folder MSI
+          }
+      - if: matrix.task == 'package'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.target }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 3

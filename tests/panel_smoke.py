@@ -14,7 +14,7 @@ window.updates = { current: null, requests: [] };
 window.listeners = {};
 window.audit = { selected: 0, pastes: [], layouts: [], hidden: 0, queries: [], texts: [], images: 0 };
 window.fire = (name, payload = {}) => callbacks[listeners["clip://" + name]]({payload});
-const records = [
+const records = window.records = [
   "今天的会议纪要。".repeat(70), "Spring motion study", "Image",
   "C:\\Design\\Brief.pdf", "let theme = .glass", "春日", "test",
   "京都・散歩", "/tmp/Report.xlsx", "10:30 Design sync",
@@ -46,7 +46,17 @@ window.__TAURI_INTERNALS__ = {
       case "paste_item": audit.pastes.push(args.itemId); break;
       case "hide_panel": audit.hidden++; break;
       case "pin_item": records.find(x => x.id === args.itemId).pinned = args.pinned; break;
-      case "reveal_panel": case "set_pending_file_loads": break;
+      case "disarm_release": audit.disarmed = true; break;
+      case "delete_item": {
+        const index = records.findIndex(x => x.id === args.itemId);
+        if (index < 0) throw Error("missing item");
+        records.splice(index, 1);
+        break;
+      }
+      case "get_file_image":
+        window.pendingPreviews ??= new Map();
+        return new Promise(resolve => pendingPreviews.set(args.path, resolve));
+      case "reveal_panel": audit.disarmed = false; break;
       default: throw Error(cmd);
     }
   }
@@ -474,12 +484,7 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
     page.evaluate("fire('show-panel', {stageX: 140, stageY: 75})")
     expect(search).to_be_focused()
     expect(options.first).to_have_attribute("aria-selected", "true")
-    page.evaluate("fire('awaiting-paste')")
-    expect(page.locator(".load-overlay")).to_be_visible()
-    page.keyboard.press("Enter")
-    assert page.evaluate("audit.pastes") == [1, 3]
     page.keyboard.press("Escape")
-    expect(page.locator(".load-overlay")).to_have_count(0)
     assert page.evaluate("audit.hidden") == 1
     page.evaluate("fire('show-panel')")
     expect(search).to_be_focused()
@@ -528,6 +533,34 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
     if width == 1280:
         page.get_by_role("button", name="关闭面板").click()
         check_search(page)
+    page.evaluate("""() => {
+        for (const index of [2, 3, 4, 5]) {
+            Object.assign(records[index], {kind: 'files', text: '/tmp/' + index + '.png'});
+        }
+        fire('show-panel');
+    }""")
+    expect(search).to_be_focused()
+    page.wait_for_function("window.pendingPreviews?.size === 2")
+    page.keyboard.press("6")
+    assert page.evaluate("Array.from(pendingPreviews.keys())") == ["/tmp/2.png", "/tmp/3.png"]
+    page.evaluate("pendingPreviews.get('/tmp/2.png')(null)")
+    page.wait_for_function("pendingPreviews.has('/tmp/5.png')")
+    assert not page.evaluate("pendingPreviews.has('/tmp/4.png')")
+    before = page.evaluate("audit.pastes.length")
+    options.first.click()
+    assert page.evaluate("audit.pastes.length") == before + 1
+    page.evaluate("pendingPreviews.forEach(finish => finish(null)); fire('show-panel')")
+    expect(search).to_be_focused()
+    options.nth(1).click(button="right")
+    remove = page.get_by_role("button", name="从历史移除")
+    expect(remove).to_be_focused()
+    assert page.evaluate("audit.disarmed && audit.card === null")
+    remove.click()
+    expect(options).to_have_count(9)
+    expect(options.nth(1)).to_have_attribute("id", "clip-3")
+    expect(options.nth(1)).to_have_attribute("aria-selected", "true")
+    assert page.evaluate("audit.disarmed && audit.card === null")
+    assert page.evaluate("audit.pastes.length") == before + 1
     page.reload()
     expect(toggle).to_have_attribute("aria-pressed", str(theme == "light").lower())
     toggle.press("Space")

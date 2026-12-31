@@ -89,8 +89,7 @@ fn install_tap(app: AppHandle) -> Result<(), &'static str> {
 
     // 回调里只做判断 + 入队，重活交给 worker
     let worker_app = app.clone();
-    let worker_tx = tx.clone();
-    std::thread::spawn(move || worker_loop(worker_app, rx, worker_tx));
+    std::thread::spawn(move || worker_loop(worker_app, rx));
 
     let callback_tx = tx.clone();
     let tap = CGEventTap::new(
@@ -285,5 +284,12 @@ mod tests {
                 if (x, y) == (outside.x, outside.y)));
             assert!(rx.try_recv().is_err());
         }
+
+        key(KEY_V, KeyDown, combo);
+        assert!(matches!(rx.try_recv(), Ok(InputEvent::ShowPanel)));
+        crate::ipc::disarm_release();
+        key(KEY_V, KeyUp, combo);
+        key(KEY_CMD, FlagsChanged, CGEventFlags::empty());
+        assert!(rx.try_recv().is_err());
     }
 }

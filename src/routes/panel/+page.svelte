@@ -94,10 +94,10 @@
   let fileProgress = $state<Record<string, FileProgress>>({});
   /** 正在加载中的图片文件缩略图：path -> Promise */
   const fileImageLoads = new Map<string, Promise<string | null>>();
-  /** 排队 / 进行中的缩略图数量 */
-  let pendingFileLoads = $state(0);
-  /** 后端已收到松手但缩略图还没加载完 */
-  let awaitingPaste = $state(false);
+  let menu = $state<{ item: Item; x: number; y: number } | null>(null);
+  let removing = $state(false);
+  let removeError = $state(false);
+  let removeButton = $state<HTMLButtonElement>();
   let fullText = $state<string | null>(null);
   let hoverTimer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -121,32 +121,7 @@
   const bigImage = $derived(hovered?.kind === "image" ? thumbs[hovered.id]
     : hovered && hasImagePreview(hovered) ? fileImages[filePath(hovered)] : null);
 
-  /** 还没加载完的缩略图进度条目 */
-  const activeProgress = $derived(
-    Object.values(fileProgress).filter((progress) => progress.phase !== "done"),
-  );
-  /** 只有「松手后等大文件加载完再粘贴」时才锁面板、显示居中进度条 */
-  const overlayOn = $derived(awaitingPaste);
-  const ready = $derived(shown && !loading && !searching && !overlayOn);
-  /** 遮罩里的总进度 */
-  const overlayProgress = $derived.by(() => {
-    let loaded = 0;
-    let total = 0;
-    let decoding = false;
-    for (const progress of activeProgress) {
-      total += progress.total || 0;
-      if (progress.phase === "decode") {
-        decoding = true;
-        loaded += progress.total || 0;
-      } else {
-        loaded += progress.loaded || 0;
-      }
-    }
-    const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-    // 还在排队 / 解码中时没有可量化的进度，用不定长流光，避免停在 0%
-    const indeterminate = decoding || total === 0;
-    return { pct, indeterminate, decoding };
-  });
+  const ready = $derived(shown && !loading && !searching && !menu && !removing);
 
   // 每次布局只测量一次静止的点击区域。动画只更新正在变形的玻璃，
   // 上一帧未完成时合并中间帧，避免原生层排队追赶卡片。
@@ -154,7 +129,7 @@
     layout,
     viewportWidth,
     count: loading ? MAX_ITEMS : items.length,
-    preview: overlayOn ? "progress" : hoverIndex,
+    preview: hoverIndex,
     plain: reducedTransparency,
     liquid,
   });
@@ -281,7 +256,7 @@
   }
 
   async function load(q: string, preserveId?: number) {
-    if (!shown || overlayOn || composing) return;
+    if (!shown || composing) return;
     const seq = ++loadSeq;
     try {
       const matches = await invoke<Item[]>("get_items", {
@@ -319,79 +294,59 @@
         return;
       }
     }
-    void loadThumbs(items);
-    void loadFileAssets(items);
+    previewQueue = items.filter((item) => item.kind === "image" || item.kind === "files");
+    pumpPreviews();
   }
 
-  const thumbLoads = new Set<number>();
+  let previewQueue: Item[] = [];
+  const activePreviews = new Set<number>();
 
-  /** 同一张图片的卡片和悬停预览共享一次解码。 */
-  async function loadThumbs(list: Item[]) {
-    await Promise.all(
-      list.map(async ({ id, kind }) => {
-        if (kind !== "image" || thumbs[id] || thumbLoads.has(id)) return;
-        thumbLoads.add(id);
-        try {
-          const url = await invoke<string | null>("get_item_image", { itemId: id, size: 512 });
-          if (!shown || !items.some((item) => item.id === id)) return;
-          if (url) thumbs[id] = url;
-          else thumbMiss[id] = true;
-        } catch (err) {
-          console.error("加载缩略图失败", err);
-          if (shown && items.some((item) => item.id === id)) thumbMiss[id] = true;
-        } finally {
-          thumbLoads.delete(id);
-        }
-      }),
-    );
+  function pumpPreviews() {
+    while (shown && activePreviews.size < 2) {
+      const preferred = items[selected]?.id;
+      let index = previewQueue.findIndex((item) => item.id === preferred && !activePreviews.has(item.id));
+      if (index < 0) index = previewQueue.findIndex((item) => !activePreviews.has(item.id));
+      if (index < 0) return;
+      const [item] = previewQueue.splice(index, 1);
+      activePreviews.add(item.id);
+      void loadPreviewAsset(item).catch((err) => {
+        console.error("加载卡片预览失败", err);
+        if (item.kind === "image" && shown && items.includes(item)) thumbMiss[item.id] = true;
+      }).finally(() => {
+        activePreviews.delete(item.id);
+        pumpPreviews();
+      });
+    }
   }
 
-  /** 把「还有多少缩略图没加载完」同步给后端：>0 时松手会留住面板，等进度条走完再粘贴。 */
-  function reportPendingLoads() {
-    void invoke("set_pending_file_loads", { count: pendingFileLoads });
+  async function loadPreviewAsset(item: Item) {
+    const visible = () => shown && items.includes(item);
+    if (item.kind === "image") {
+      if (thumbs[item.id] || thumbMiss[item.id]) return;
+      const url = await invoke<string | null>("get_item_image", { itemId: item.id, size: 512 });
+      if (!visible()) return;
+      if (url) thumbs[item.id] = url;
+      else thumbMiss[item.id] = true;
+      return;
+    }
+
+    const path = filePath(item);
+    if (!path || fileImages[path] || fileIcons[path]) return;
+    if (isImageFile(item)) {
+      const url = await loadFileImageOnce(path);
+      if (!visible()) return;
+      if (url) {
+        fileImages[path] = url;
+        return;
+      }
+    }
+    const icon = await invoke<string | null>("get_file_icon", { path, size: 128 });
+    if (icon && visible()) fileIcons[path] = icon;
   }
 
-  /** 文件条目按需拉取系统图标 / 图片文件缩略图，按路径缓存。 */
-  async function loadFileAssets(list: Item[]) {
-    await Promise.all(
-      list.map(async (item) => {
-        if (item.kind !== "files") return;
-        const path = filePath(item);
-        if (!path) return;
-
-        // 图片文件直接取内容缩略图，失败再回退到系统图标
-        if (isImageFile(item)) {
-          if (fileImages[path]) return;
-          const url = await loadFileImageOnce(path);
-          if (!shown || !items.includes(item)) return;
-          if (url) {
-            fileImages[path] = url;
-            return;
-          }
-        }
-
-        if (fileIcons[path]) return;
-        try {
-          const url = await invoke<string | null>("get_file_icon", {
-            path,
-            size: 128,
-          });
-          if (url && shown && items.includes(item)) fileIcons[path] = url;
-        } catch (err) {
-          console.error("加载文件图标失败", err);
-        }
-      }),
-    );
-  }
-
-  /** 同一路径只真正加载一次；并发调用共享同一个 Promise，避免重复读大文件互相覆盖进度条。 */
   function loadFileImageOnce(path: string): Promise<string | null> {
     const existing = fileImageLoads.get(path);
     if (existing) return existing;
-
-    // 先记数并上报，再真正发请求：抢在松手之前告诉后端「还有东西没加载完」
-    pendingFileLoads += 1;
-    reportPendingLoads();
 
     const task = invoke<string | null>("get_file_image", { path, size: 512 })
       .catch((err) => {
@@ -400,8 +355,6 @@
       })
       .finally(() => {
         fileImageLoads.delete(path);
-        pendingFileLoads = Math.max(0, pendingFileLoads - 1);
-        reportPendingLoads();
       });
 
     fileImageLoads.set(path, task);
@@ -562,6 +515,57 @@
     }
   }
 
+  async function openMenu(event: MouseEvent, item: Item) {
+    event.preventDefault();
+    if (!ready) return;
+    const seq = showSeq;
+    const slot = event.currentTarget as HTMLElement;
+    const rect = slot.getBoundingClientRect();
+    const x = event.clientX || rect.x + rect.width / 2;
+    const y = event.clientY || rect.y + rect.height / 2;
+    removeError = false;
+    menu = { item, x: Math.max(0, Math.min(x, viewportWidth - 148)), y: Math.max(0, Math.min(y, viewportHeight - 52)) };
+    onLeave();
+    reportSelection();
+    try {
+      await invoke("disarm_release");
+      await tick();
+      if (seq === showSeq && menu?.item.id === item.id) removeButton?.focus();
+    } catch {
+      if (seq === showSeq) dismissMenu();
+    }
+  }
+
+  function dismissMenu() {
+    menu = null;
+    removeError = false;
+    focusSearch();
+  }
+
+  async function removeItem() {
+    if (!menu || removing) return;
+    const seq = showSeq;
+    const id = menu.item.id;
+    const index = items.findIndex((item) => item.id === id);
+    const neighbor = items[index + 1] ?? items[index - 1];
+    removing = true;
+    try {
+      await invoke("delete_item", { itemId: id });
+      if (seq !== showSeq) return;
+      delete thumbs[id];
+      delete thumbMiss[id];
+      await load(query, neighbor?.id);
+      if (seq === showSeq) dismissMenu();
+    } catch {
+      if (seq === showSeq) removeError = true;
+    } finally {
+      if (seq === showSeq) {
+        removing = false;
+        reportSelection();
+      }
+    }
+  }
+
   function onTileKeydown(event: KeyboardEvent, item: Item) {
     if (event.target !== event.currentTarget) return;
     if (event.key === "Enter" || event.key === " ") {
@@ -602,13 +606,10 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    // 等大文件加载/粘贴期间锁住面板：只允许 Esc 取消，其余按键一律吞掉
-    if (awaitingPaste) {
-      event.preventDefault();
-      if (event.key === "Escape") closePanel();
+    if (menu) {
+      if (event.key === "Escape" && !removing) dismissMenu();
       return;
     }
-
     if (!shown || composing || event.isComposing || event.defaultPrevented) return;
     if (event.target instanceof HTMLButtonElement && ["Enter", " "].includes(event.key)) return;
     // Windows 仍按着 Ctrl+Shift 时，数字键的 key 是符号，按物理键位选卡。
@@ -795,11 +796,11 @@
     loading = true;
     searching = composing = false;
     previewFailed = searchFailed = false;
-    awaitingPaste = false;
+    menu = null;
+    removing = false;
+    previewQueue = [];
     resultsQuery = query = "";
     onLeave();
-    pendingFileLoads = fileImageLoads.size;
-    reportPendingLoads();
 
     await tick();
     await nextPaint();
@@ -979,7 +980,9 @@
     ++showSeq;
     cancelSearch();
     shown = loading = searching = composing = false;
-    awaitingPaste = false;
+    menu = null;
+    removing = false;
+    previewQueue = [];
     searchEl?.blur();
     resultsQuery = query = "";
     if (focusTimer) clearTimeout(focusTimer);
@@ -1030,13 +1033,6 @@
       await listen("clip://confirm-paste", resetPanel),
     );
     unlisteners.push(
-      await listen("clip://awaiting-paste", () => {
-        // 后端已收到松手，但缩略图还在加载：切到居中加载遮罩，加载完会自动粘贴并关面板
-        onLeave();
-        awaitingPaste = true;
-      }),
-    );
-    unlisteners.push(
       await listen("clip://items-updated", () => {
         if (shown && !debounceTimer && !confirmAfterSearch) void load(query, items[selected]?.id);
       }),
@@ -1079,7 +1075,7 @@
   {#each highlight(text) as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}
 {/snippet}
 
-<main class="panel" class:night class:liquid class:shown data-material={material} class:busy={overlayOn}>
+<main class="panel" class:night class:liquid class:shown data-material={material}>
   <div
     class="stage"
     bind:this={stageEl}
@@ -1091,7 +1087,7 @@
     style:--bleed={BLEED + "px"}
     style:--tex={noiseTex ? `url("${noiseTex}")` : "none"}
   >
-    <div class="history" inert={overlayOn}>
+    <div class="history" inert={!!menu}>
       <header data-glass="24">
         <div class="toolbar glass">
           <div class="brand">
@@ -1198,6 +1194,8 @@
               aria-label={item.kind === "files" ? fileName(item) : item.preview || item.text || ""}
               aria-selected={index === selected}
               tabindex="-1"
+              onpointerdown={(event) => { if (event.button === 2) void openMenu(event, item); }}
+              oncontextmenu={(event) => openMenu(event, item)}
               onclick={() => paste(item)}
               onkeydown={(event) => onTileKeydown(event, item)}
               onpointermove={(event) => onTileMove(event, item, index)}
@@ -1304,7 +1302,7 @@
       </div>
     </div>
 
-    {#if hovered && !overlayOn}
+    {#if hovered}
       {#key hovered.id}
         <div
           class="preview-slot"
@@ -1367,27 +1365,14 @@
       {/key}
     {/if}
 
-    {#if overlayOn}
-      <div class="load-overlay" data-glass="22" aria-live="polite" aria-busy="true">
-        <div class="load-card glass">
-          <span class="load-title">正在准备粘贴</span>
-          <span class="load-track" class:indeterminate={overlayProgress.indeterminate}>
-            <span
-              class="load-fill"
-              style={overlayProgress.indeterminate ? undefined : `width:${overlayProgress.pct}%`}
-            ></span>
-          </span>
-          <span class="load-meta">
-            {overlayProgress.decoding
-              ? "解码中…"
-              : overlayProgress.indeterminate
-                ? "处理中…"
-                : `${overlayProgress.pct}%`}
-          </span>
-        </div>
-      </div>
-    {/if}
   </div>
+  {#if menu}
+    <button oncontextmenu={(event) => event.preventDefault()} class="menu-backdrop" aria-label="关闭卡片菜单" tabindex="-1" disabled={removing} onclick={dismissMenu}></button>
+    <div class="card-menu" style:left={menu.x + "px"} style:top={menu.y + "px"}>
+      <button oncontextmenu={(event) => event.preventDefault()} bind:this={removeButton} disabled={removing} onclick={removeItem}>从历史移除</button>
+      {#if removeError}<span role="alert">移除失败，请重试</span>{/if}
+    </div>
+  {/if}
 </main>
 
 <style>
@@ -2128,46 +2113,40 @@
     }
   }
 
-  .busy .history {
-    opacity: .45;
-    filter: blur(6px);
-    pointer-events: none;
-  }
-
-  .load-overlay {
+  .menu-backdrop {
     position: absolute;
-    top: 239px;
-    left: 176px;
-    width: 240px;
-    height: 104px;
-    pointer-events: auto;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: transparent;
   }
 
-  .load-card {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    gap: 10px;
-    font-size: 14px;
-    font-weight: 550;
+  .card-menu {
+    position: absolute;
+    padding: 4px;
+    color: var(--ink);
+    background: var(--solid);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
   }
 
-  .load-meta {
-    color: var(--secondary);
-    font-size: 12px;
+  .card-menu button {
+    padding: 8px 16px;
+    border: 0;
+    border-radius: 6px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
   }
 
-  .file-progress,
-  .load-track {
-    width: 180px;
-    height: 5px;
+  .card-menu button:is(:hover, :focus-visible) { background: var(--well); }
+  .card-menu span { display: block; font-size: 12px; }
+
+  .file-progress {
     overflow: hidden;
     background: var(--well);
     border-radius: 99px;
-  }
-
-  .file-progress {
     position: absolute;
     left: 18%;
     bottom: 3px;
@@ -2175,8 +2154,7 @@
     height: 3px;
   }
 
-  .fp-fill,
-  .load-fill {
+  .fp-fill {
     display: block;
     height: 100%;
     border-radius: inherit;

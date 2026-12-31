@@ -306,6 +306,28 @@ mod tests {
     }
 
     #[test]
+    fn context_menu_disarms_both_release_orders() {
+        let _guard = super::super::tests::PANEL_TEST.lock().unwrap();
+        let (tx, rx) = channel();
+        let key = |vk, down| handle_key(vk, down, &tx, || panic!("unexpected release"));
+        for order in [[VK_V, VK_LCONTROL], [VK_LCONTROL, VK_V]] {
+            reset_combo_state();
+            key(VK_LCONTROL, true);
+            key(VK_LSHIFT, true);
+            key(VK_V, true);
+            assert!(matches!(rx.try_recv(), Ok(InputEvent::ShowPanel)));
+            crate::ipc::disarm_release();
+            for vk in order {
+                key(vk, false);
+            }
+            key(VK_LSHIFT, false);
+            assert!(matches!(rx.try_recv(), Ok(InputEvent::RestoreModifiers)));
+            assert!(rx.try_recv().is_err());
+        }
+        reset_combo_state();
+    }
+
+    #[test]
     fn early_close_does_not_release_a_second_time() {
         let _guard = super::super::tests::PANEL_TEST.lock().unwrap();
         let (tx, rx) = channel();

@@ -1,61 +1,14 @@
 //! 前后端 IPC：历史查询、选中项上报、粘贴。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use tauri::{AppHandle, Manager, State};
 
 use crate::AppState;
 use crate::storage::Card;
 
-/// 正在读取/解码的文件数量。
-/// >0 时输入层会忽略「松手确认」，让面板常驻着把进度条走完，而不是一松手就收起。
-static FILE_LOADS: AtomicUsize = AtomicUsize::new(0);
-
-/// 前端声明「还有多少个文件缩略图没加载完」。
-/// 前端在真正发起加载**之前**就把数量报上来，这样即使用户抢在加载开始前就松手，
-/// 后端也知道还有进度条要走，不会一松手就把面板收掉。
-static PENDING_FILE_LOADS: AtomicUsize = AtomicUsize::new(0);
-
-/// 前端上报待加载的缩略图数量（绝对值，不是增量）。
+/// 管理卡片时结束本次松手手势，窗口继续接收菜单操作。
 #[tauri::command]
-pub fn set_pending_file_loads(count: u32) {
-    PENDING_FILE_LOADS.store(count as usize, Ordering::Relaxed);
-}
-
-/// 面板开/关时清零前端声明的待加载数。
-/// 前端页面刷新、崩溃、或加载过程中窗口被关掉时，这个计数可能永远停在 >0，
-/// 会让后端一直以为「还在加载」，导致之后每次松手都不粘贴、面板卡死。
-pub fn reset_pending_file_loads() {
-    PENDING_FILE_LOADS.store(0, Ordering::Relaxed);
-}
-
-pub fn file_loads_count() -> usize {
-    FILE_LOADS.load(Ordering::Relaxed)
-}
-
-pub fn pending_file_loads_count() -> usize {
-    PENDING_FILE_LOADS.load(Ordering::Relaxed)
-}
-
-struct FileLoadGuard;
-
-impl FileLoadGuard {
-    fn enter() -> Self {
-        FILE_LOADS.fetch_add(1, Ordering::Relaxed);
-        Self
-    }
-}
-
-impl Drop for FileLoadGuard {
-    fn drop(&mut self) {
-        FILE_LOADS.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// 是否还有文件缩略图在加载 / 即将加载。
-/// 供全局键钩子判断要不要保持面板常驻，把进度条走完再粘贴。
-pub fn file_load_in_progress() -> bool {
-    FILE_LOADS.load(Ordering::Relaxed) > 0 || PENDING_FILE_LOADS.load(Ordering::Relaxed) > 0
+pub fn disarm_release() {
+    crate::input::mark_panel_closed();
 }
 
 #[tauri::command]
@@ -105,37 +58,51 @@ pub fn set_selection(state: State<'_, AppState>, item_id: i64, card: Option<Poin
 /// async：解码/缩放图片较重，放后台线程执行。
 #[tauri::command]
 pub async fn get_item_image(app: AppHandle, item_id: i64, size: Option<u32>) -> Option<String> {
-    let state = app.state::<AppState>();
-    state.db.image_data_url(item_id, size.unwrap_or(176))
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .db
+            .image_data_url(item_id, size.unwrap_or(176))
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// 文件条目的系统图标（data URL）。size 为目标边长。
 /// 取图标要读磁盘/系统缓存，放后台线程执行。
 #[tauri::command]
 pub async fn get_file_icon(path: String, size: Option<u32>) -> Option<String> {
-    file_icon_data_url(&path, size.unwrap_or(96))
+    tauri::async_runtime::spawn_blocking(move || file_icon_data_url(&path, size.unwrap_or(96)))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// 图片文件的缩略图（data URL）：分块读取并在过程中上报进度，再缩放返回。
 /// 解码失败（如 HEIC/SVG）或文件过大时返回 None，前端回退到系统图标。
 #[tauri::command]
 pub async fn get_file_image(app: AppHandle, path: String, size: Option<u32>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || file_thumbnail(&app, &path, size))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn file_thumbnail(app: &AppHandle, path: &str, size: Option<u32>) -> Option<String> {
     use clipboard_rs::RustImageData;
     use clipboard_rs::common::RustImage;
 
     const MAX_BYTES: u64 = 64 * 1024 * 1024;
-    let meta = std::fs::metadata(&path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
         return None;
     }
     let total = meta.len();
-    // 从真正开始读文件到缩略图返回，全程标记「加载中」
-    let _loading = FileLoadGuard::enter();
 
     let result = (|| {
-        let bytes = read_file_with_progress(&app, &path, total)?;
+        let bytes = read_file_with_progress(app, path, total)?;
         // 读取完成，进入解码/缩放阶段；这一步无法细分百分比
-        emit_file_progress(&app, &path, total, total, "decode");
+        emit_file_progress(app, path, total, total, "decode");
 
         let image = RustImageData::from_bytes(&bytes).ok()?;
         let target = size.unwrap_or(512).clamp(64, 1024);
@@ -148,7 +115,7 @@ pub async fn get_file_image(app: AppHandle, path: String, size: Option<u32>) -> 
         ))
     })();
 
-    emit_file_progress(&app, &path, total, total, "done");
+    emit_file_progress(app, path, total, total, "done");
     result
 }
 
