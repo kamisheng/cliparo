@@ -1,8 +1,6 @@
 //! Windows 全局键拦截：WH_KEYBOARD_LL。
 //!
 //! 回调里只判断 + 入队，查库 / 操作窗口都在共享的 worker 里做。
-//! 已知限制：LL 钩子只能吞不能改写，做不到 macOS 端「剥掉修饰放行字母」，
-//! 按住 Ctrl+Shift 在面板里打字会带着修饰键。
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -35,6 +33,8 @@ const BIT_RSHIFT: u32 = 8;
 /// 当前按下的修饰键位（LL 钩子事件自跟踪；不用 GetAsyncKeyState，
 /// 否则会把 SendInput 注入的状态算进来）。
 static MODS: AtomicU32 = AtomicU32::new(0);
+// 被钩子吞掉的 V 连发不会反映在 GetAsyncKeyState 中。
+static V_REPEATS: AtomicU32 = AtomicU32::new(0);
 
 /// 回调拿不到上下文，Sender 挂在静态上。
 static TX: OnceLock<Sender<InputEvent>> = OnceLock::new();
@@ -110,8 +110,28 @@ fn release_at_cursor() -> InputEvent {
 }
 
 fn handle_key(vk: u16, down: bool, tx: &Sender<InputEvent>, release: fn() -> InputEvent) -> bool {
+    // 点击、Esc 或先松 Ctrl 都可能早于 V 抬起。拦截这一轮连发，不再打开面板。
+    if vk == VK_V && super::V_DOWN.load(Ordering::Relaxed) {
+        if down {
+            V_REPEATS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            super::V_DOWN.store(false, Ordering::Relaxed);
+            if take_confirmation(&super::PANEL_OPEN) {
+                let _ = tx.send(release());
+            }
+        }
+        return true;
+    }
+
     if let Some(bit) = modifier_bit(vk) {
         if down {
+            // WebView 可能收走上一次抬起。新按下的 Ctrl 开始独立的快捷键。
+            if bit & (BIT_LCTRL | BIT_RCTRL) != 0
+                && !super::PANEL_OPEN.load(Ordering::Relaxed)
+                && super::V_DOWN.load(Ordering::Relaxed)
+            {
+                reset_combo_state();
+            }
             MODS.fetch_or(bit, Ordering::Relaxed);
         } else {
             MODS.fetch_and(!bit, Ordering::Relaxed);
@@ -121,34 +141,21 @@ fn handle_key(vk: u16, down: bool, tx: &Sender<InputEvent>, release: fn() -> Inp
     let mods = MODS.load(Ordering::Relaxed);
     let ctrl_down = mods & (BIT_LCTRL | BIT_RCTRL) != 0;
     let shift_down = mods & (BIT_LSHIFT | BIT_RSHIFT) != 0;
-    let active = super::COMBO_ACTIVE.load(Ordering::Relaxed);
-    if !active || !super::V_DOWN.load(Ordering::Relaxed) {
-        // 松开 V 后重新判断整个组合，保留继续按着 Ctrl 的普通粘贴。
-        if down && vk == VK_V && ctrl_down && shift_down {
-            super::COMBO_ACTIVE.store(true, Ordering::Relaxed);
-            super::V_DOWN.store(true, Ordering::Relaxed);
-            super::PANEL_OPEN.store(true, Ordering::Relaxed);
-            let _ = tx.send(InputEvent::ShowPanel);
-            return true;
-        }
-        if !active || !matches!(vk, VK_CONTROL | VK_LCONTROL | VK_RCONTROL) {
-            return false;
-        }
+    if down && vk == VK_V && ctrl_down && shift_down {
+        super::COMBO_ACTIVE.store(true, Ordering::Relaxed);
+        super::V_DOWN.store(true, Ordering::Relaxed);
+        super::PANEL_OPEN.store(true, Ordering::Relaxed);
+        let _ = tx.send(InputEvent::ShowPanel);
+        return true;
+    }
+    if !super::COMBO_ACTIVE.load(Ordering::Relaxed) {
+        return false;
     }
 
     match vk {
-        VK_V => {
-            if !down
-                && super::V_DOWN.swap(false, Ordering::Relaxed)
-                && take_confirmation(&super::PANEL_OPEN)
-            {
-                let _ = tx.send(release());
-            }
-        }
         VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
             if !down && !ctrl_down {
                 super::COMBO_ACTIVE.store(false, Ordering::Relaxed);
-                super::V_DOWN.store(false, Ordering::Relaxed);
                 if take_confirmation(&super::PANEL_OPEN) {
                     let _ = tx.send(release());
                 }
@@ -158,10 +165,8 @@ fn handle_key(vk: u16, down: bool, tx: &Sender<InputEvent>, release: fn() -> Inp
         }
         // Shift 按下已交给系统，先松 Shift 再取消时也要让原窗口收到抬起。
         VK_SHIFT | VK_LSHIFT | VK_RSHIFT => return false,
-        VK_ESCAPE if down => {
+        VK_ESCAPE if down && take_confirmation(&super::PANEL_OPEN) => {
             super::COMBO_ACTIVE.store(false, Ordering::Relaxed);
-            super::V_DOWN.store(false, Ordering::Relaxed);
-            super::PANEL_OPEN.store(false, Ordering::Relaxed);
             let _ = tx.send(InputEvent::HidePanel);
         }
         _ => return false,
@@ -216,8 +221,14 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
 
     static GENERATION: AtomicU32 = AtomicU32::new(0);
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    // WebView2 聚焦时 Esc 可能不经过钩子。先释放系统看到的 Ctrl，避免触发
+    // Ctrl+Shift+Esc 或 Ctrl+Esc。带标记的按键不影响钩子跟踪的物理修饰键。
+    if super::PANEL_OPEN.load(Ordering::Relaxed) {
+        crate::paste::release_panel_ctrl();
+    }
     std::thread::spawn(move || {
         let mut watch = ReleaseWatch::default();
+        let mut repeats = V_REPEATS.load(Ordering::Relaxed);
         let mut first_release = None;
         let deadline = Instant::now() + Duration::from_secs(120);
         while Instant::now() < deadline {
@@ -225,6 +236,8 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
             let released = combo_released();
             let active = super::COMBO_ACTIVE.load(Ordering::Relaxed);
             let open = super::PANEL_OPEN.load(Ordering::Relaxed);
+            let held = super::V_DOWN.load(Ordering::Relaxed);
+            let last_repeats = std::mem::replace(&mut repeats, V_REPEATS.load(Ordering::Relaxed));
             // 轮询需要连续三次松开。确认期间移回卡片不应改变首次松开的落点。
             if !released {
                 first_release = None;
@@ -232,7 +245,8 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
                 first_release.get_or_insert_with(release_at_cursor);
             }
             let current = GENERATION.load(Ordering::Relaxed) == generation;
-            match watch.poll(current, active, open, released) {
+            let released = released && repeats == last_repeats;
+            match watch.poll(current, active || held, open, released, held) {
                 Decision::Stop => break,
                 Decision::Wait => continue,
                 Decision::Reset => {
@@ -296,12 +310,57 @@ mod tests {
         assert!(key(VK_V, true));
         assert!(!key(VK_LSHIFT, false));
         assert!(key(VK_ESCAPE, true));
-        assert!(!key(VK_V, false));
+        assert!(key(VK_V, true));
+        assert!(key(VK_V, false));
         assert!(!key(VK_LCONTROL, false));
         assert!(matches!(rx.try_recv(), Ok(InputEvent::ShowPanel)));
         assert!(matches!(rx.try_recv(), Ok(InputEvent::HidePanel)));
         assert!(rx.try_recv().is_err());
         assert_eq!(MODS.load(Ordering::Relaxed), 0);
+        reset_combo_state();
+    }
+
+    #[test]
+    fn click_or_escape_drains_repeats_until_v_up_in_either_order() {
+        let _guard = super::super::tests::PANEL_TEST.lock().unwrap();
+        let (tx, rx) = channel();
+        let key = |vk, down| handle_key(vk, down, &tx, || panic!("unexpected release"));
+        for cancel in [true, false] {
+            for ctrl_first in [true, false] {
+                reset_combo_state();
+                key(VK_LCONTROL, true);
+                key(VK_LSHIFT, true);
+                assert!(key(VK_V, true));
+                assert!(matches!(rx.try_recv(), Ok(InputEvent::ShowPanel)));
+                if cancel {
+                    assert!(key(VK_ESCAPE, true));
+                    assert!(matches!(rx.try_recv(), Ok(InputEvent::HidePanel)));
+                } else {
+                    super::super::mark_panel_closed();
+                }
+                if ctrl_first {
+                    key(VK_LCONTROL, false);
+                }
+                for _ in 0..20 {
+                    assert!(key(VK_V, true));
+                }
+                assert!(key(VK_V, false));
+                key(VK_LSHIFT, false);
+                if !ctrl_first {
+                    key(VK_LCONTROL, false);
+                }
+                if !cancel {
+                    assert!(matches!(rx.try_recv(), Ok(InputEvent::RestoreModifiers)));
+                }
+                assert!(!key(VK_V, true));
+                assert!(!key(VK_V, false));
+                assert!(!key(VK_LCONTROL, true));
+                assert!(!key(VK_V, true));
+                assert!(!key(VK_V, false));
+                assert!(!key(VK_LCONTROL, false));
+                assert!(rx.try_recv().is_err());
+            }
+        }
         reset_combo_state();
     }
 

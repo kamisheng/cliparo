@@ -481,9 +481,20 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
     expect(options).to_have_count(10)
     options.nth(2).click()
     assert page.evaluate("audit.pastes") == [1, 3]
-    page.evaluate("fire('show-panel', {stageX: 140, stageY: 75})")
+    page.evaluate("fire('show-panel', {trigger: 'hotkey', stageX: 140, stageY: 75})")
     expect(search).to_be_focused()
     expect(options.first).to_have_attribute("aria-selected", "true")
+    if windows:
+        page.keyboard.down("Shift")
+        page.keyboard.down("v")
+        page.keyboard.down("v")
+        expect(search).to_have_value("")
+        page.keyboard.press("Digit3")
+        assert page.evaluate("audit.selected") == 3
+        page.keyboard.up("v")
+        page.keyboard.up("Shift")
+        page.keyboard.press("v")
+        expect(search).to_have_value("v")
     page.keyboard.press("Escape")
     assert page.evaluate("audit.hidden") == 1
     page.evaluate("fire('show-panel')")

@@ -122,15 +122,19 @@ fn synthesize_cmd_v() -> Result<(), String> {
     Ok(())
 }
 
-/// 松手时用户还按着 Ctrl+Shift，前台 App 的修饰键状态也停在那里，
-/// 直接发 V 会变成 Ctrl+Shift+V（多数应用是“粘贴为纯文本”或无效）。
-/// 先把 Shift/Ctrl 的 keyup 还给它，再补一对干净的 Ctrl+V。
-/// 全程带 PASTE_MARKER，输入钩子放行、也不动钩子的修饰键跟踪。
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_SHIFT,
-    VK_V,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
+    VK_CONTROL, VK_RCONTROL, VK_SHIFT, VK_V,
 };
+
+/// 面板接收 Esc 前解除系统的 Ctrl 组合。右 Ctrl 使用扩展键扫描码。
+#[cfg(target_os = "windows")]
+pub fn release_panel_ctrl() {
+    if send_inputs(&[key_input(VK_CONTROL, true), key_input(VK_RCONTROL, true)]).is_err() {
+        eprintln!("[cliparo] 面板打开时释放 Ctrl 失败");
+    }
+}
 
 /// 松手时用户还按着 Ctrl+Shift，前台 App 的修饰键状态也停在那里，
 /// 直接发 V 会变成 Ctrl+Shift+V（多数应用是“粘贴为纯文本”或无效）。
@@ -211,13 +215,17 @@ fn foreground_is_elevated() -> bool {
 
 #[cfg(target_os = "windows")]
 fn key_input(vk: u16, up: bool) -> INPUT {
+    let mut flags = if up { KEYEVENTF_KEYUP } else { 0 };
+    if vk == VK_RCONTROL {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: PASTE_MARKER as usize,
             },

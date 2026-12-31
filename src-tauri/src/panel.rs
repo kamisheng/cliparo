@@ -239,7 +239,7 @@ pub fn request_show(app: &AppHandle) {
         let _ = handle.emit(
             "clip://show-panel",
             serde_json::json!({
-                "trigger": "hotkey",
+                "trigger": if crate::input::trigger_held() { "hotkey" } else { "manual" },
                 "stageX": stage_x,
                 "stageY": stage_y,
                 "workArea": frame.map(|frame| frame.work_area),

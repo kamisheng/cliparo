@@ -15,6 +15,7 @@ suffixes (`-alpha`, `-beta`, `-rc`) are optional and used for unstable builds.
 
 - Release the shortcut to paste while thumbnails are loading. Cliparo prepares up to two previews at once and prioritizes the selected card.
 - Right-click a card to remove that entry from history. Opening the menu cancels release-to-paste for the current gesture.
+- On Windows, holding V after clicking a card no longer types extra letters. Esc cancels the gesture without opening Task Manager or the Start menu.
 
 ## [v0.5.0] - 2026-12-30
 

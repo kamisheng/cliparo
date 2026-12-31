@@ -50,6 +50,10 @@ static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// 操作面板或关闭窗口时，使正在处理的松手事件失效。
 static PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+pub fn trigger_held() -> bool {
+    PANEL_OPEN.load(Ordering::Relaxed) && V_DOWN.load(Ordering::Relaxed)
+}
+
 /// 面板经其他路径关闭时调用，避免松 V 时重复确认粘贴。
 pub fn mark_panel_closed() {
     PANEL_OPEN.store(false, Ordering::Relaxed);
