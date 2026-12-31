@@ -12,7 +12,7 @@ FIXTURE = r"""
 const callbacks = [];
 window.updates = { current: null, requests: [] };
 window.listeners = {};
-window.audit = { selected: 0, pastes: [], layouts: [], hidden: 0, queries: [], texts: [], images: 0 };
+window.audit = { selected: 0, pastes: [], releases: [], layouts: [], hidden: 0, queries: [], texts: [], images: 0 };
 window.fire = (name, payload = {}) => callbacks[listeners["clip://" + name]]({payload});
 const records = window.records = [
   "今天的会议纪要。".repeat(70), "Spring motion study", "Image",
@@ -47,6 +47,7 @@ window.__TAURI_INTERNALS__ = {
       case "hide_panel": audit.hidden++; break;
       case "pin_item": records.find(x => x.id === args.itemId).pinned = args.pinned; break;
       case "disarm_release": audit.disarmed = true; break;
+      case "release_panel_key": audit.releases.push(args); break;
       case "delete_item": {
         const index = records.findIndex(x => x.id === args.itemId);
         if (index < 0) throw Error("missing item");
@@ -481,7 +482,7 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
     expect(options).to_have_count(10)
     options.nth(2).click()
     assert page.evaluate("audit.pastes") == [1, 3]
-    page.evaluate("fire('show-panel', {trigger: 'hotkey', stageX: 140, stageY: 75})")
+    page.evaluate("fire('show-panel', {triggerId: 42, stageX: 140, stageY: 75})")
     expect(search).to_be_focused()
     expect(options.first).to_have_attribute("aria-selected", "true")
     if windows:
@@ -491,10 +492,19 @@ def check_panel(browser, width, height, theme, motion, surface="plain", platform
         expect(search).to_have_value("")
         page.keyboard.press("Digit3")
         assert page.evaluate("audit.selected") == 3
-        page.keyboard.up("v")
         page.keyboard.up("Shift")
+        assert page.evaluate("audit.releases") == []
+        page.keyboard.up("v")
+        assert page.evaluate("audit.releases") == [{"generation": 42, "control": False}]
         page.keyboard.press("v")
         expect(search).to_have_value("v")
+        page.evaluate("fire('show-panel', {triggerId: 43, stageX: 140, stageY: 75})")
+        expect(search).to_be_focused()
+        page.keyboard.press("Control")
+        page.keyboard.press("v")
+        assert page.evaluate("audit.releases") == [
+            {"generation": 42, "control": False}, {"generation": 43, "control": True}
+        ]
     page.keyboard.press("Escape")
     assert page.evaluate("audit.hidden") == 1
     page.evaluate("fire('show-panel')")

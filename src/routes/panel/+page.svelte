@@ -59,7 +59,7 @@
   let stageEl = $state<HTMLElement | undefined>();
   /** 舞台在窗口内的逻辑偏移 */
   type PanelPosition = {
-    trigger?: "hotkey" | "manual";
+    triggerId?: number | null;
     stageX: number;
     stageY: number;
     workArea?: [number, number, number, number] | null;
@@ -69,7 +69,7 @@
   let stageY = $state(0);
   /** 面板是否已显示 */
   let shown = $state(false);
-  let triggerHeld = false;
+  let triggerId: number | null = null;
   /** 首次拉取数据期间显示骨架屏 */
   let loading = $state(false);
   /** 生成式噪声贴图 */
@@ -607,13 +607,22 @@
     focusSearch();
   }
 
+  function isTriggerV(event: KeyboardEvent) {
+    return event.code === "KeyV" || event.key.toLowerCase() === "v";
+  }
+
   function onKeyup(event: KeyboardEvent) {
-    if (event.code === "KeyV") triggerHeld = false;
+    if (triggerId === null) return;
+    const control = event.key === "Control" && !event.ctrlKey;
+    if (!control && !isTriggerV(event)) return;
+    const generation = triggerId;
+    triggerId = null;
+    if (!menu) void invoke("release_panel_key", { generation, control });
   }
 
   function onKeydown(event: KeyboardEvent) {
     // Windows 已经为 Esc 释放了 Ctrl，首个落进 WebView 的连发也可能没有 repeat 标记。
-    if (triggerHeld && event.code === "KeyV" && !event.ctrlKey && !event.altKey) {
+    if (triggerId !== null && isTriggerV(event) && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       return;
     }
@@ -624,7 +633,7 @@
     if (!shown || composing || event.isComposing || event.defaultPrevented) return;
     if (event.target instanceof HTMLButtonElement && ["Enter", " "].includes(event.key)) return;
     // Windows 仍按着 Shift 时，数字键的 key 是符号，按物理键位选卡。
-    const comboDigit = isWindows && (triggerHeld || event.ctrlKey) && event.shiftKey && !event.altKey
+    const comboDigit = isWindows && (triggerId !== null || event.ctrlKey) && event.shiftKey && !event.altKey
       && /^Digit[0-9]$/.test(event.code);
     const digit = comboDigit ? event.code.slice(-1) : event.key;
     if (event.key.startsWith("Arrow") || /^[0-9]$/.test(digit)) hidePreview();
@@ -798,7 +807,7 @@
    */
   async function handleShow(payload: PanelPosition) {
     const seq = ++showSeq;
-    triggerHeld = isWindows && payload?.trigger === "hotkey";
+    triggerId = isWindows ? payload?.triggerId ?? null : null;
     // 窗口已铺满整屏，舞台按后端算好的鼠标位置摆放
     workArea = payload?.workArea;
     stageX = payload?.stageX ?? 0;
@@ -990,7 +999,7 @@
 
   function resetPanel() {
     ++showSeq;
-    triggerHeld = false;
+    triggerId = null;
     cancelSearch();
     shown = loading = searching = composing = false;
     menu = null;

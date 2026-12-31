@@ -109,6 +109,13 @@ fn release_at_cursor() -> InputEvent {
     InputEvent::ReleaseAt(f64::from(point.x), f64::from(point.y))
 }
 
+pub(super) fn release_panel_key(control: bool) {
+    if let Some(tx) = TX.get() {
+        let vk = if control { VK_CONTROL } else { VK_V };
+        handle_key(vk, false, tx, release_at_cursor);
+    }
+}
+
 fn handle_key(vk: u16, down: bool, tx: &Sender<InputEvent>, release: fn() -> InputEvent) -> bool {
     // 点击、Esc 或先松 Ctrl 都可能早于 V 抬起。拦截这一轮连发，不再打开面板。
     if vk == VK_V && super::V_DOWN.load(Ordering::Relaxed) {
@@ -192,11 +199,8 @@ fn key_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }
 }
 
-/// 组合键（V/Ctrl/Shift）是否已经全部松开。
-/// 只看系统按键状态：钩子被系统旁路时收不到 keyup，这里也能判断出松手。
-fn combo_released() -> bool {
-    !key_down(VK_V)
-        && !key_down(VK_CONTROL)
+fn modifiers_released() -> bool {
+    !key_down(VK_CONTROL)
         && !key_down(VK_LCONTROL)
         && !key_down(VK_RCONTROL)
         && !key_down(VK_SHIFT)
@@ -229,16 +233,19 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
     std::thread::spawn(move || {
         let mut watch = ReleaseWatch::default();
         let mut repeats = V_REPEATS.load(Ordering::Relaxed);
+        let mut saw_v = false;
         let mut first_release = None;
         let deadline = Instant::now() + Duration::from_secs(120);
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(40));
-            let released = combo_released();
+            let v = key_down(VK_V);
+            saw_v |= v;
+            let released = !v && modifiers_released();
             let active = super::COMBO_ACTIVE.load(Ordering::Relaxed);
             let open = super::PANEL_OPEN.load(Ordering::Relaxed);
             let held = super::V_DOWN.load(Ordering::Relaxed);
             let last_repeats = std::mem::replace(&mut repeats, V_REPEATS.load(Ordering::Relaxed));
-            // 轮询需要连续三次松开。确认期间移回卡片不应改变首次松开的落点。
+            // 确认期间移回卡片不应改变首次松开的落点。
             if !released {
                 first_release = None;
             } else if open {
@@ -246,7 +253,9 @@ pub fn start_release_watchdog(tx: Sender<InputEvent>) {
             }
             let current = GENERATION.load(Ordering::Relaxed) == generation;
             let released = released && repeats == last_repeats;
-            match watch.poll(current, active || held, open, released, held) {
+            // 初次 V 被吞，Ctrl 已由程序释放。系统只看到 Shift 抬起时不能提前粘贴。
+            let pending_v = held && (!open || !saw_v);
+            match watch.poll(current, active || held || open, released, pending_v) {
                 Decision::Stop => break,
                 Decision::Wait => continue,
                 Decision::Reset => {

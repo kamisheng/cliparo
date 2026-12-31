@@ -66,6 +66,8 @@ pub fn run() {
             ipc::get_file_icon,
             ipc::get_file_image,
             ipc::disarm_release,
+            #[cfg(target_os = "windows")]
+            input::release_panel_key,
             ipc::set_selection,
             ipc::paste_item,
             ipc::pin_item,

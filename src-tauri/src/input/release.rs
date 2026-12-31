@@ -17,16 +17,15 @@ impl ReleaseWatch {
         &mut self,
         current: bool,
         active: bool,
-        open: bool,
         released: bool,
-        v_held: bool,
+        pending_v: bool,
     ) -> Decision {
-        if !current || (!active && !open) {
+        if !current || !active {
             return Decision::Stop;
         }
-        // 每 40 ms 采样一次。点击粘贴后 SendInput 会让系统暂时报告全部松开。
-        // 此时优先等实际 V 抬起。若抬起丢失，连续空闲超过首次键盘重复延迟后再清理。
-        let threshold = if !open && v_held { 32 } else { 3 };
+        // 每 40 ms 采样一次。SendInput 或吞键会让系统暂时报告全部松开。
+        // V 状态不可靠时，优先等待抬起事件，空闲超过首次键盘重复延迟后再兜底。
+        let threshold = if pending_v { 32 } else { 3 };
         if !released {
             self.released_samples = 0;
         } else {
@@ -52,7 +51,7 @@ mod tests {
     fn released_before_first_poll() {
         let mut watch = ReleaseWatch::default();
         for expected in [Wait, Wait, Reset] {
-            assert_eq!(watch.poll(true, true, true, true, true), expected);
+            assert_eq!(watch.poll(true, true, true, false), expected);
         }
     }
 
@@ -60,18 +59,18 @@ mod tests {
     fn held_key_restarts_release_window() {
         let mut watch = ReleaseWatch::default();
         for released in [true, true, false, true, true] {
-            assert_eq!(watch.poll(true, true, true, released, true), Wait);
+            assert_eq!(watch.poll(true, true, released, false), Wait);
         }
-        assert_eq!(watch.poll(true, true, true, true, true), Reset);
+        assert_eq!(watch.poll(true, true, true, false), Reset);
     }
 
     #[test]
     fn cancelled_or_superseded_watch_stops() {
-        for (current, active, open) in [(true, false, false), (false, true, true)] {
+        for (current, active) in [(true, false), (false, true)] {
             let mut watch = ReleaseWatch::default();
-            watch.poll(true, true, true, true, true);
-            watch.poll(true, true, true, true, true);
-            assert_eq!(watch.poll(current, active, open, true, false), Stop);
+            watch.poll(true, true, true, false);
+            watch.poll(true, true, true, false);
+            assert_eq!(watch.poll(current, active, true, false), Stop);
         }
     }
 
@@ -81,9 +80,21 @@ mod tests {
         assert!(take_confirmation(&panel));
         let mut watch = ReleaseWatch::default();
         for expected in [Wait, Wait, Reset] {
-            assert_eq!(watch.poll(true, true, false, true, false), expected);
+            assert_eq!(watch.poll(true, true, true, false), expected);
         }
         assert!(!take_confirmation(&panel));
+    }
+
+    #[test]
+    fn shift_up_alone_does_not_confirm_before_v_repeat() {
+        let mut watch = ReleaseWatch::default();
+        for _ in 0..25 {
+            assert_eq!(watch.poll(true, true, true, true), Wait);
+        }
+        assert_eq!(watch.poll(true, true, false, false), Wait);
+        for expected in [Wait, Wait, Reset] {
+            assert_eq!(watch.poll(true, true, true, false), expected);
+        }
     }
 
     #[test]
@@ -91,13 +102,13 @@ mod tests {
         let mut watch = ReleaseWatch::default();
         for _ in 0..5 {
             for _ in 0..25 {
-                assert_eq!(watch.poll(true, true, false, true, true), Wait);
+                assert_eq!(watch.poll(true, true, true, true), Wait);
             }
-            assert_eq!(watch.poll(true, true, false, false, true), Wait);
+            assert_eq!(watch.poll(true, true, false, true), Wait);
         }
         for _ in 0..31 {
-            assert_eq!(watch.poll(true, true, false, true, true), Wait);
+            assert_eq!(watch.poll(true, true, true, true), Wait);
         }
-        assert_eq!(watch.poll(true, true, false, true, true), Reset);
+        assert_eq!(watch.poll(true, true, true, true), Reset);
     }
 }

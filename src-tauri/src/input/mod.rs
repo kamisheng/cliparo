@@ -50,8 +50,18 @@ static PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 /// 操作面板或关闭窗口时，使正在处理的松手事件失效。
 static PANEL_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-pub fn trigger_held() -> bool {
-    PANEL_OPEN.load(Ordering::Relaxed) && V_DOWN.load(Ordering::Relaxed)
+pub fn panel_trigger() -> Option<u64> {
+    (PANEL_OPEN.load(Ordering::Relaxed) && V_DOWN.load(Ordering::Relaxed))
+        .then(|| PANEL_GENERATION.load(Ordering::Relaxed))
+}
+
+/// WebView2 聚焦时可能独自收到松键。只接收本次热键面板的事件。
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub fn release_panel_key(generation: u64, control: bool) {
+    if panel_trigger() == Some(generation) {
+        win::release_panel_key(control);
+    }
 }
 
 /// 面板经其他路径关闭时调用，避免松 V 时重复确认粘贴。
@@ -192,6 +202,21 @@ mod tests {
     use crate::ipc::{PointerCard, Selection};
 
     pub(super) static PANEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn closed_gesture_cannot_release_the_next_panel() {
+        let _guard = PANEL_TEST.lock().unwrap();
+        PANEL_OPEN.store(true, Ordering::Relaxed);
+        V_DOWN.store(true, Ordering::Relaxed);
+        let first = panel_trigger().unwrap();
+        mark_panel_closed();
+        assert_eq!(panel_trigger(), None);
+        PANEL_OPEN.store(true, Ordering::Relaxed);
+        assert_ne!(panel_trigger(), Some(first));
+        V_DOWN.store(false, Ordering::Relaxed);
+        assert_eq!(panel_trigger(), None);
+        mark_panel_closed();
+    }
 
     fn card() -> PointerCard {
         PointerCard {
